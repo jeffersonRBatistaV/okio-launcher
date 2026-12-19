@@ -1,14 +1,16 @@
 import { t } from '../../shared/i18n.ts'
 import { useEffect, useState } from 'react'
-import type { AddonMeta, AddonSource, DownloadProgress } from '../../shared/types.ts'
+import type { AddonMeta, AddonSource, DownloadProgress, LibraryState } from '../../shared/types.ts'
 import { Description, Facts, Hero, Screenshots, SourceList } from './components.tsx'
 import { api, formatDate, thumb } from './util.ts'
+import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 
 /** Ficha de un elemento de un addon (p. ej. un juego homebrew). */
 export function AddonDetail({
   source,
   initial,
   edenExe,
+  lib,
   onBack,
   backLabel = t('Descubrir'),
   onStatus,
@@ -18,6 +20,7 @@ export function AddonDetail({
   source: string
   initial: AddonMeta
   edenExe: string | null
+  lib: LibraryState | null
   onBack: () => void
   onStatus: (s: string) => void
   progress: Record<string, DownloadProgress>
@@ -26,6 +29,7 @@ export function AddonDetail({
   const [sources, setSources] = useState<{ addon: string; addonName: string; sources: AddonSource[] }[] | null>(null)
   const [installedKey, setInstalledKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const { deleteGame, deleteDialog } = useGameDeletion(onStatus)
 
   const type = meta.type ?? initial.type
   useEffect(() => {
@@ -52,6 +56,10 @@ export function AddonDetail({
       live = false
     }
   }, [source, initial.id, type])
+
+  useEffect(() => {
+    if (installedKey && lib && !lib.games.some((g) => g.titleId === installedKey)) setInstalledKey(null)
+  }, [installedKey, lib])
 
   async function play() {
     if (!installedKey) return
@@ -82,8 +90,23 @@ export function AddonDetail({
               {t('Jugar')}
             </button>
           )}
+          {installedKey && (
+            <button
+              className="ghost danger"
+              onClick={() => {
+                const key = installedKey
+                const game = lib?.games.find((g) => g.titleId === key)
+                deleteGame(game ? gameDeleteTarget(game) : { titleId: key, name: meta.name, files: null }, undefined, (whole) => {
+                  if (whole) setInstalledKey(null)
+                })
+              }}
+            >
+              {t('Eliminar')}
+            </button>
+          )}
         </div>
       </Hero>
+      {deleteDialog}
 
       <div className="detail-body">
         {meta.description && <Description text={meta.description} />}

@@ -4,6 +4,7 @@ import type { AddonMeta, CatalogItem, CatalogQuery, Game, HomeRow, LibraryState,
 import { EmptyState, Facts, GeneratedArt, ICONS } from './components.tsx'
 import { playSound } from './sounds.ts'
 import { api, formatDate, formatHours, isHomebrewKey, thumb, timeAgo } from './util.ts'
+import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 
 export interface Nav {
   openTitle: (titleId: string) => void
@@ -59,6 +60,7 @@ export function Home({
   const [trayId, setTrayId] = useState<string>(() => localStorage.getItem(TRAY_KEY) ?? 'new')
   const [focus, setFocus] = useState(0)
   const tiles = useRef<(HTMLButtonElement | null)[]>([])
+  const { deleteGame, deleteDialog } = useGameDeletion(nav.onStatus)
 
   useEffect(() => {
     api.homeRows().then(setRows)
@@ -92,6 +94,14 @@ export function Home({
 
   const games = useMemo(() => shelfOrder(lib?.games ?? []), [lib])
   const current = games[Math.min(focus, games.length - 1)]
+
+  useEffect(() => {
+    if (games.length === 0) {
+      if (focus !== 0) setFocus(0)
+    } else if (focus >= games.length) {
+      setFocus(games.length - 1)
+    }
+  }, [games.length, focus])
 
   async function play(g: Game) {
     const res = await api.launch(g.titleId)
@@ -251,9 +261,19 @@ export function Home({
           >
             {t('Ver ficha')}
           </button>
+          <button
+            className="ghost danger big"
+            data-nav-up=".tile.focused"
+            data-nav-down=".tray-tabs .chip.active"
+            onClick={() => deleteGame(gameDeleteTarget(current))}
+          >
+            {t('Eliminar')}
+          </button>
           {!lib?.edenExe && <span className="muted">{t('Instala o elige Eden en Ajustes para jugar.')}</span>}
         </div>
       )}
+
+      {deleteDialog}
 
       {!trayRow && !rows && (
         <section className="tray" aria-busy="true" aria-label={t('Cargando')}>

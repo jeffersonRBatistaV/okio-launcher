@@ -18,6 +18,7 @@ import { Screensaver } from './Screensaver.tsx'
 import { defaultPadConfig, PAD_BUTTONS } from '../../shared/pad-config.ts'
 import { focusDefault, setPadMap, usePad } from './pad.ts'
 import { Search } from './Search.tsx'
+import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 import { Settings } from './Settings.tsx'
 import { setSoundsEnabled } from './sounds.ts'
 import { TitleDetail } from './TitleDetail.tsx'
@@ -52,6 +53,7 @@ export default function App() {
   const [status, setStatusState] = useState<{ text: string; sticky: boolean } | null>(null)
   /** Avisos normales: se cierran solos a los 4 s. */
   const setStatus = (text: string | null) => setStatusState(text ? { text, sticky: false } : null)
+  const { deleteGame, deleteDialog } = useGameDeletion((text) => setStatus(text))
   const [busy, setBusy] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [theme, setTheme] = useState<ThemeMode>('system')
@@ -441,6 +443,7 @@ export default function App() {
             source={detail.source}
             initial={detail.meta}
             edenExe={lib?.edenExe ?? null}
+            lib={lib}
             backLabel={backLabel}
             onBack={back}
             onStatus={setStatus}
@@ -528,6 +531,7 @@ export default function App() {
         <GameMenu
           {...menu}
           canPlay={!!lib?.edenExe && !!menu.game.baseFile}
+          canDelete={(gameDeleteTarget(menu.game).files?.length ?? 0) > 0}
           onClose={() => setMenu(null)}
           onPlay={async () => {
             const res = await api.launch(menu.game.titleId)
@@ -535,10 +539,12 @@ export default function App() {
           }}
           onOpen={() => nav.openTitle(menu.game.titleId)}
           onReveal={() => api.revealGame(menu.game.titleId)}
+          onDelete={() => deleteGame(gameDeleteTarget(menu.game))}
         />
       )}
 
       {powerOpen && <PowerMenu playing={eden?.running?.name ?? null} onClose={() => setPowerOpen(false)} />}
+      {deleteDialog}
 
       <Screensaver games={lib?.games ?? []} enabled={screensaver} blocked={!!eden?.running || !!launching || streamMode || powerOpen} />
 
@@ -633,24 +639,28 @@ function GameMenu({
   y,
   game,
   canPlay,
+  canDelete,
   onClose,
   onPlay,
   onOpen,
-  onReveal
+  onReveal,
+  onDelete
 }: {
   x: number
   y: number
   game: Game
   canPlay: boolean
+  canDelete: boolean
   onClose: () => void
   onPlay: () => void
   onOpen: () => void
   onReveal: () => void
+  onDelete: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   // Dentro de la ventana aunque el clic esté cerca del borde.
   const left = Math.min(x, window.innerWidth - 240)
-  const top = Math.min(y, window.innerHeight - 170)
+  const top = Math.min(y, window.innerHeight - 216)
   // Con una referencia: App se repinta a menudo (reloj, descargas) y el efecto no debe repetirse.
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -692,6 +702,11 @@ function GameMenu({
       <button role="menuitem" onClick={pick(onReveal)}>
         {t('Mostrar en el Explorador')}
       </button>
+      {canDelete && (
+        <button role="menuitem" className="ctx-danger" onClick={pick(onDelete)}>
+          {t('Eliminar')}
+        </button>
+      )}
     </div>
   )
 }

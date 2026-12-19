@@ -83,6 +83,27 @@ export function filterCatalog(
   return list
 }
 
+/** Lista de deseos en el orden en que se añadieron; ignora ids desconocidos y repetidos. */
+export function wishlistItems(
+  ids: string[],
+  all: TitleMeta[],
+  owned: Set<string>,
+  sold?: Map<string, number>,
+  scores?: Map<string, number>
+): CatalogItem[] {
+  const byId = new Map(all.map((m) => [m.titleId, m]))
+  const wished = new Set(ids)
+  const seen = new Set<string>()
+  const items: CatalogItem[] = []
+  for (const id of ids) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const m = byId.get(id)
+    if (m) items.push(toItem(m, owned, wished, sold, scores))
+  }
+  return items
+}
+
 export function queryCatalog(
   all: TitleMeta[],
   q: CatalogQuery,

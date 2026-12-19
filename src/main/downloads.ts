@@ -188,9 +188,17 @@ export class Downloads {
   async forget(paths: string[]): Promise<void> {
     const gone = new Set(paths.map((p) => p.toLowerCase()))
     const next = this.items.filter((i) => !gone.has(i.path.toLowerCase()))
-    if (next.length === this.items.length) return
+    const removed = this.items.length - next.length
     this.items = next
-    await writeFile(this.dbPath, JSON.stringify(this.items, null, 2))
+    const installed = new Set(next.map((i) => i.key))
+    const finished = [...this.jobs.values()].filter((j) => j.state === 'done' && !installed.has(j.key))
+    if (!removed && !finished.length) return
+    if (removed) await writeFile(this.dbPath, JSON.stringify(this.items, null, 2))
+    for (const job of finished) {
+      this.jobs.delete(job.key)
+      this.onProgress({ ...this.progressOf(job), state: 'removed' })
+    }
+    if (finished.length) await this.persist()
   }
 
   find(addon: string, metaId: string): InstalledItem | undefined {

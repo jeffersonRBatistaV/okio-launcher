@@ -86,6 +86,15 @@ function waitFor(events: DownloadProgress[], pred: (p: DownloadProgress) => bool
   })
 }
 
+async function waitQueue(dir: string, state: string) {
+  for (let i = 0; i < 200; i++) {
+    const saved = await readFile(join(dir, 'okio-queue.json'), 'utf8').catch(() => '')
+    if (saved.includes(`"state": "${state}"`)) return
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  throw new Error('la cola no se guardó')
+}
+
 test('pausar y reanudar sigue desde el .part con Range', async () => {
   const data = Buffer.alloc(256 * 1024)
   for (let i = 0; i < data.length; i++) data[i] = (i * 7) % 251
@@ -102,6 +111,7 @@ test('pausar y reanudar sigue desde el .part con Range', async () => {
     await waitFor(events, (p) => p.state === 'downloading' && p.received > 32 * 1024)
     dl.pause(key)
     await waitFor(events, (p) => p.state === 'paused')
+    await waitQueue(dir, 'paused')
     const partial = (await stat(join(dir, 'Juego Homebrew', '.juego.nro.part'))).size
     assert.ok(partial > 0 && partial < data.length)
 
@@ -117,6 +127,42 @@ test('pausar y reanudar sigue desde el .part con Range', async () => {
     assert.equal(srv.ranges[0], '')
     assert.equal(srv.ranges[1], `bytes=${partial}-`)
     assert.equal(dl.find('builtin:test', 'hb1')?.name, 'Juego Homebrew')
+  } finally {
+    srv.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('forget quita el elemento y su descarga terminada, pero no una activa', async () => {
+  const data = Buffer.alloc(256 * 1024, 2)
+  const srv = await slowServer(data)
+  const dir = await mkdtemp(join(tmpdir(), 'okio-dl-'))
+  try {
+    const dl = new Downloads(dir)
+    await dl.load()
+    const events: DownloadProgress[] = []
+    dl.onProgress = (p) => events.push(p)
+    await dl.enqueue('builtin:test', { id: 'hb3', name: 'Hecho' }, { name: 'x', url: srv.url, fileName: 'hecho.nro' })
+    await waitFor(events, (p) => p.state === 'done')
+    const item = dl.find('builtin:test', 'hb3')!
+    assert.equal(dl.queue().length, 1)
+
+    const active = await dl.enqueue('builtin:test', { id: 'hb4', name: 'Activo' }, { name: 'x', url: srv.url, fileName: 'activo.nro' })
+    await waitFor(events, (p) => p.state === 'downloading' && p.received > 0)
+    events.length = 0
+    await dl.forget([item.path])
+    assert.equal(dl.find('builtin:test', 'hb3'), undefined)
+    assert.ok(events.some((p) => p.key === item.key && p.state === 'removed'))
+    assert.equal(dl.queue().length, 1)
+    assert.equal(dl.queue()[0]?.key, active)
+    const reloaded = new Downloads(dir)
+    await reloaded.load()
+    assert.equal(reloaded.find('builtin:test', 'hb3'), undefined)
+
+    await dl.cancel(active)
+    events.length = 0
+    await dl.forget([join(dir, 'no existe')])
+    assert.equal(events.length, 0)
   } finally {
     srv.close()
     await rm(dir, { recursive: true, force: true })

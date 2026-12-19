@@ -32,7 +32,7 @@ import { BestSellers, matchBestsellers, type BestSeller } from './bestsellers.ts
 import { defaultPadConfig, holdText, normalizePadConfig, PAD_BUTTONS, type PadConfig } from '../shared/pad-config.ts'
 import { searchMatcher } from '../shared/search.ts'
 import { startPadWatch } from './pad-watch.ts'
-import { calendarMonth, filterCatalog, genresOf, isAdult, queryCatalog, similarTo, today, toItem, yearsOf } from './catalog.ts'
+import { calendarMonth, filterCatalog, genresOf, isAdult, queryCatalog, similarTo, today, toItem, wishlistItems, yearsOf } from './catalog.ts'
 import { Critics } from './critics.ts'
 import { Downloads, isHomebrewFile } from './downloads.ts'
 import {
@@ -1567,6 +1567,9 @@ function registerIpc(): void {
   handle('catalog:query', (_e, q: CatalogQuery) =>
     queryCatalog(titledb.all(), q ?? {}, ownedSet(), wishedSet(), soldMap(), critics.scores())
   )
+  handle('wishlist:list', () =>
+    wishlistItems(settings.wishlist, titledb.all(), ownedSet(), soldMap(), critics.scores())
+  )
   handle('catalog:genres', () => genresOf(titledb.all()))
   handle('catalog:years', () => yearsOf(titledb.all()))
   handle('catalog:meta', (_e, titleId: string) => titledb.get(String(titleId)))
@@ -1597,6 +1600,7 @@ function registerIpc(): void {
     const has = settings.wishlist.includes(id)
     settings.wishlist = has ? settings.wishlist.filter((x) => x !== id) : [...settings.wishlist, id]
     await saveSettings()
+    if (win && !win.isDestroyed()) win.webContents.send('wishlist:changed')
     return !has
   })
 

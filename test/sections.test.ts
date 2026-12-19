@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { calendarMonth, filterCatalog, similarTo, yearsOf } from '../src/main/catalog.ts'
+import { calendarMonth, filterCatalog, similarTo, wishlistItems, yearsOf } from '../src/main/catalog.ts'
 import { parsePlayTime } from '../src/main/eden.ts'
 import type { TitleMeta } from '../src/shared/types.ts'
 
@@ -38,6 +38,16 @@ test('filterCatalog: próximos, editora, jugadores, año y ocultar los míos', (
   assert.deepEqual(filterCatalog(all, { year: 2018 }, none, none).map((m) => m.titleId), ['B'])
   assert.deepEqual(filterCatalog(all, { hideOwned: true }, new Set(['C']), none).map((m) => m.titleId), ['B', 'A'])
   assert.deepEqual(yearsOf(all), [2999, 2024, 2018])
+})
+
+test('wishlistItems conserva el orden, quita repetidos y omite desconocidos', () => {
+  const all = [meta('A', 'Alfa'), meta('B', 'Beta'), meta('C', 'Gamma')]
+  const items = wishlistItems(['C', 'X', 'C', 'A'], all, new Set(['C']), new Map([['C', 3]]), new Map([['A', 88]]))
+  assert.deepEqual(items.map((i) => i.titleId), ['C', 'A'])
+  assert.ok(items.every((i) => i.wished))
+  assert.deepEqual(items.map((i) => [i.owned, i.sold, i.metascore]), [[true, 3, null], [false, null, 88]])
+  assert.deepEqual(wishlistItems([], all, new Set()), [])
+  assert.deepEqual(wishlistItems(['X'], all, new Set()), [])
 })
 
 test('similarTo prioriza géneros compartidos y excluye el propio juego', () => {

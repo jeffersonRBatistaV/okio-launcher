@@ -478,7 +478,7 @@ h2 { font-size: var(--fs-lg); font-weight: 750; margin: 30px 0 12px; }
 .now-playing .ghost { padding: 7px 14px; }
 .now-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 4px oklch(from var(--good) l c h / 0.2); }
 
-.download-actions { display: flex; justify-content: flex-end; gap: 8px; flex: none; width: 196px; }
+.download-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex: none; width: auto; min-width: 196px; }
 .download-actions .ghost { padding: 7px 14px; }
 
 /* ---------- Addons ---------- */
@@ -596,13 +596,8 @@ h2 { font-size: var(--fs-lg); font-weight: 750; margin: 30px 0 12px; }
 .file-action { width: 1%; white-space: nowrap; text-align: right; }
 .file-action .link { color: var(--muted); font-size: var(--fs-sm); }
 .file-action .link:hover { color: var(--bad); }
+.ghost.danger { color: var(--bad); }
 .ghost.danger:not(:disabled):hover { border-color: var(--bad); color: var(--bad); }
-.confirm {
-  margin: 14px 0 10px; padding: 16px 18px; border-radius: var(--r-panel);
-  background: color-mix(in oklab, var(--bad) 10%, var(--ink-2)); border: 1px solid color-mix(in oklab, var(--bad) 45%, var(--line));
-}
-.confirm p { margin: 0; max-width: 70ch; }
-.confirm .actions { margin-top: 14px; }
 .play.danger { background: var(--bad); color: #fff; font-size: var(--fs-md); padding: 10px 24px; }
 
 /* ---------- Inicio: una fila de fichas grandes y el foco que late ---------- */
@@ -729,6 +724,7 @@ span.strip-item.skeleton { display: block; }
 .ctx-menu button { border: 0; background: none; text-align: left; padding: 9px 12px; border-radius: 10px; font: inherit; font-weight: 700; color: var(--text); cursor: pointer; }
 .ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--ink-3); outline: none; }
 .ctx-menu .ctx-primary { color: var(--tint-light); }
+.ctx-menu .ctx-danger { color: var(--bad); }
 @keyframes ctx-in { from { opacity: 0; transform: scale(.96); } }
 
 /* ---------- Abriendo un juego ---------- */
@@ -912,6 +908,9 @@ body.pad-nav .pad-picker-option:focus { outline: 4px solid var(--accent); outlin
 }
 .modal { width: min(460px, 92vw); padding: 22px; border-radius: var(--r-panel); background: var(--ink-2); border: 1px solid var(--line); box-shadow: var(--shadow); }
 .modal h2 { margin: 0 0 12px; font-size: var(--fs-xl); }
+.modal p { margin: 0 0 10px; line-height: 1.55; }
+.modal .muted { font-size: var(--fs-md); }
+.modal .actions { margin-top: 18px; }
 .power-list { display: grid; gap: 6px; margin-bottom: 12px; }
 .power-item {
   display: flex; flex-direction: column; align-items: flex-start; padding: 12px 16px; border: 0; border-radius: 14px; background: none;

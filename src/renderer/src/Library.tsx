@@ -1,15 +1,16 @@
 import { t } from '../../shared/i18n.ts'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { searchMatcher } from '../../shared/search.ts'
-import type { Game, LibraryState } from '../../shared/types.ts'
+import type { CatalogItem, Game, LibraryState } from '../../shared/types.ts'
 import { EmptyState, ICONS, SkeletonGrid } from './components.tsx'
-import { GameCard } from './rows.tsx'
+import { GameCard, ItemCard } from './rows.tsx'
 import { StatsPanel } from './Stats.tsx'
 import { api, formatHours, isHomebrewKey } from './util.ts'
 
 /** Filtros fijos, o una colección: "col:<id>". */
-type Filter = 'all' | 'switch' | 'homebrew' | 'played' | 'unplayed' | `col:${string}`
+type Filter = 'all' | 'switch' | 'homebrew' | 'played' | 'unplayed' | 'wishlist' | `col:${string}`
 type Sort = 'recent' | 'hours' | 'name' | 'added'
+type WishSort = 'added' | 'released' | 'name'
 
 const FILTERS: { id: Filter; label: string; test: (g: Game) => boolean }[] = [
   { id: 'all', label: t('Todos'), test: () => true },
@@ -57,6 +58,10 @@ export function Library({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
+  const [wishlist, setWishlist] = useState<CatalogItem[] | null>(null)
+  const [wishlistError, setWishlistError] = useState(false)
+  const [wishlistTick, setWishlistTick] = useState(0)
+  const [wishSort, setWishSort] = useState<WishSort>('added')
   saved = { filter, sort, stats: showStats }
   const setFilter = (f: Filter) => {
     setFilterState(f)
@@ -66,14 +71,55 @@ export function Library({
 
   const collections = lib?.collections ?? []
   const current = filter.startsWith('col:') ? collections.find((c) => `col:${c.id}` === filter) : undefined
-  // Si la colección elegida se borró, se vuelve a Todos.
+  // Si la colecciA3n elegida se borrA3, se vuelve a Todos.
   const activeFilter: Filter = filter.startsWith('col:') && !current ? 'all' : filter
+  const wishlistView = activeFilter === 'wishlist'
+
+  useEffect(() => {
+    if (!wishlistView) return
+    let live = true
+    setWishlistError(false)
+    const load = () =>
+      api
+        .wishlistItems()
+        .then((items) => {
+          if (live) setWishlist(items)
+        })
+        .catch(() => {
+          if (live) setWishlistError(true)
+        })
+    void load()
+    const off = api.onWishlistChanged(() => setWishlistTick((n) => n + 1))
+    return () => {
+      live = false
+      off()
+    }
+  }, [wishlistView, libraryVersion, wishlistTick])
 
   const games = useMemo(() => {
     const matches = searchMatcher(query)
-    const test = current ? (g: Game) => current.titleIds.includes(g.titleId) : FILTERS.find((f) => f.id === activeFilter)!.test
-    return (lib?.games ?? []).filter((g) => test(g) && matches(g.name)).sort(SORTS[sort])
+    const test = current
+      ? (g: Game) => current.titleIds.includes(g.titleId)
+      : FILTERS.find((f) => f.id === activeFilter)?.test
+    return test ? (lib?.games ?? []).filter((g) => test(g) && matches(g.name)).sort(SORTS[sort]) : []
   }, [lib, query, activeFilter, current, sort])
+
+  const wishGames = useMemo(() => {
+    const matches = searchMatcher(query)
+    const list = (wishlist ?? []).map((item, index) => ({ item, index })).filter(({ item }) => matches(item.name))
+    if (wishSort === 'name') {
+      return list.sort((a, b) => a.item.name.localeCompare(b.item.name, 'es')).map(({ item }) => item)
+    }
+    if (wishSort === 'released') {
+      return list
+        .sort(
+          (a, b) =>
+            (b.item.releaseDate ?? '').localeCompare(a.item.releaseDate ?? '') || a.item.name.localeCompare(b.item.name, 'es')
+        )
+        .map(({ item }) => item)
+    }
+    return list.sort((a, b) => b.index - a.index).map(({ item }) => item)
+  }, [wishlist, query, wishSort])
 
   const totalHours = (lib?.games ?? []).reduce((s, g) => s + g.playSeconds, 0)
 
@@ -86,6 +132,12 @@ export function Library({
           className="ghost"
           title={t('Abre la ficha de un juego al azar (L3 en el mando)')}
           onClick={() => {
+            if (wishlistView) {
+              const item = wishGames.length ? wishGames[Math.floor(Math.random() * wishGames.length)] : null
+              if (item) onOpen(item.titleId)
+              else onStatus(t('No hay juegos para elegir'))
+              return
+            }
             const g = randomGame(games.length ? games : (lib?.games ?? []))
             if (g) onOpen(g.titleId)
             else onStatus(t('No hay juegos para elegir'))
@@ -127,6 +179,15 @@ export function Library({
               {f.label}
             </button>
           ))}
+          <button
+            role="tab"
+            aria-selected={wishlistView}
+            className={`chip ${wishlistView ? 'active' : ''}`}
+            onClick={() => setFilter('wishlist')}
+          >
+            {t('Lista de deseos')}
+            {wishlist && <span className="chip-count">{wishlist.length}</span>}
+          </button>
           {collections.map((c) => {
             const id: Filter = `col:${c.id}`
             return (
@@ -140,16 +201,40 @@ export function Library({
         <button className="chip" onClick={() => setCreating(!creating)}>
           {t('+ Colección')}
         </button>
-        <select className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
-          <option value="recent">{t('Jugado recientemente')}</option>
-          <option value="hours">{t('Más horas')}</option>
-          <option value="name">A–Z</option>
-          <option value="added">{t('Añadido recientemente')}</option>
+        <select
+          className="select"
+          value={wishlistView ? wishSort : sort}
+          onChange={(e) => (wishlistView ? setWishSort(e.target.value as WishSort) : setSort(e.target.value as Sort))}
+        >
+          {wishlistView ? (
+            <>
+              <option value="added">{t('Añadido recientemente')}</option>
+              <option value="released">{t('Lanzamiento más reciente')}</option>
+              <option value="name">A–Z</option>
+            </>
+          ) : (
+            <>
+              <option value="recent">{t('Jugado recientemente')}</option>
+              <option value="hours">{t('Más horas')}</option>
+              <option value="name">A–Z</option>
+              <option value="added">{t('Añadido recientemente')}</option>
+            </>
+          )}
         </select>
-        {lib && (
-          <span className="count">
-            {lib.games.length} {t('juegos')}{totalHours > 0 && t(', {0} jugadas en total', formatHours(totalHours))}
-          </span>
+        {wishlistView ? (
+          wishlist && (
+            <span className="count">
+              {wishGames.length}
+              {wishGames.length !== wishlist.length && ` / ${wishlist.length}`} {t('juegos')}
+            </span>
+          )
+        ) : (
+          lib && (
+            <span className="count">
+              {lib.games.length} {t('juegos')}
+              {totalHours > 0 && t(', {0} jugadas en total', formatHours(totalHours))}
+            </span>
+          )
         )}
       </div>
 
@@ -227,7 +312,35 @@ export function Library({
         </div>
       )}
 
-      {!lib ? (
+      {wishlistView ? (
+        wishlistError ? (
+          <EmptyState
+            icon={ICONS.search}
+            title={t('No se pudo cargar la lista de deseos')}
+            action={{ label: t('Reintentar'), onClick: () => setWishlistTick((n) => n + 1) }}
+          >
+            {t('Comprueba la conexión e inténtalo de nuevo.')}
+          </EmptyState>
+        ) : !wishlist ? (
+          <SkeletonGrid />
+        ) : wishGames.length === 0 ? (
+          wishlist.length === 0 ? (
+            <EmptyState icon={ICONS.heart} title={t('Tu lista de deseos está vacía')}>
+              {t('Pulsa «Lista de deseos» en la ficha de un juego para seguirlo aquí y en el Calendario.')}
+            </EmptyState>
+          ) : (
+            <EmptyState icon={ICONS.search} title={t('Nada coincide')}>
+              {t('Prueba con otro nombre o quita el filtro.')}
+            </EmptyState>
+          )
+        ) : (
+          <section className="grid">
+            {wishGames.map((item) => (
+              <ItemCard key={item.titleId} item={item} price={null} onOpen={() => onOpen(item.titleId)} />
+            ))}
+          </section>
+        )
+      ) : !lib ? (
         <SkeletonGrid />
       ) : games.length === 0 ? (
         current ? (

@@ -4,6 +4,7 @@ import type { DownloadProgress } from '../../shared/types.ts'
 import { EmptyState, Facts, GeneratedArt, ICONS, isRunning } from './components.tsx'
 import { api, formatSize, thumb } from './util.ts'
 import { remainingText, STALLED_SPEED } from './eta.ts'
+import { useGameDeletion } from './DeleteGame.tsx'
 
 const ORDER: Record<string, number> = { downloading: 0, extracting: 0, queued: 1, paused: 2, error: 3, done: 4 }
 
@@ -50,6 +51,7 @@ export function Downloads({
     .sort((a, b) => (ORDER[a.p.state] ?? 9) - (ORDER[b.p.state] ?? 9) || a.i - b.i)
     .map((x) => x.p)
   const hasDone = list.some((p) => p.state === 'done')
+  const { deleteGame, deleteDialog } = useGameDeletion(onStatus)
 
   async function cancel(p: DownloadProgress) {
     await api.cancelDownload(p.key)
@@ -122,6 +124,29 @@ export function Downloads({
                       {t('Jugar')}
                     </button>
                   )}
+                  {p.state === 'done' && p.homebrewKey && (
+                    <button
+                      className="ghost danger"
+                      onClick={() =>
+                        deleteGame({
+                          titleId: p.homebrewKey!,
+                          name: p.name,
+                          files: [
+                            {
+                              path: p.fileName,
+                              fileName: p.fileName,
+                              titleId: p.homebrewKey!,
+                              kind: 'base',
+                              version: null,
+                              size: p.total || p.received
+                            }
+                          ]
+                        })
+                      }
+                    >
+                      {t('Eliminar')}
+                    </button>
+                  )}
                   {p.pausable && (p.state === 'downloading' || p.state === 'queued') && (
                     <button className="ghost" onClick={() => api.pauseDownload(p.key)}>
                       {t('Pausar')}
@@ -143,6 +168,7 @@ export function Downloads({
           })}
         </div>
       )}
+      {deleteDialog}
     </>
   )
 }

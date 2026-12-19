@@ -49,6 +49,8 @@ const api: Api = {
   revealGame: (titleId) => ipcRenderer.invoke('game:reveal', titleId),
 
   catalogQuery: (q) => ipcRenderer.invoke('catalog:query', q),
+  wishlistItems: () => ipcRenderer.invoke('wishlist:list'),
+  onWishlistChanged: (cb) => subscribe<void>('wishlist:changed', cb),
   catalogYears: () => ipcRenderer.invoke('catalog:years'),
   similar: (titleId) => ipcRenderer.invoke('catalog:similar', titleId),
   isWished: (titleId) => ipcRenderer.invoke('wishlist:has', titleId),

@@ -7,6 +7,7 @@ import { CollectionsPanel, EditPanel, ModsSection, SavesSection, ShotsSection, u
 import { withoutIntro } from './description.ts'
 import { ItemCard, Row } from './rows.tsx'
 import { api, eshopSearch, formatDate, formatHours, formatSize, formatVersion, timeAgo, youtubeSearch } from './util.ts'
+import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 
 type SourceGroup = { addon: string; addonName: string; sources: AddonSource[] }
 
@@ -48,26 +49,8 @@ export function TitleDetail({
   const [launching, setLaunching] = useState(false)
   const [similar, setSimilar] = useState<CatalogItem[]>([])
   const [samePublisher, setSamePublisher] = useState<CatalogItem[]>([])
-  /** Ficheros pendientes de confirmar para mandar a la Papelera. */
-  const [toDelete, setToDelete] = useState<GameFile[] | null>(null)
-  const [deleting, setDeleting] = useState(false)
   const [panel, setPanel] = useState<'collections' | 'edit' | null>(null)
-
-  async function confirmDelete() {
-    if (!toDelete || !game) return
-    setDeleting(true)
-    const all = [game.baseFile, ...game.updates, ...game.dlc].filter(Boolean).length
-    const whole = toDelete.length === all
-    const res = await api.deleteGameFiles(titleId, whole ? undefined : toDelete.map((f) => f.path))
-    setDeleting(false)
-    setToDelete(null)
-    if (res.failed.length) {
-      onStatus(t('No se pudieron mover {0} ficheros a la Papelera. Cierra Eden si está abierto e inténtalo de nuevo.', res.failed.length))
-      return
-    }
-    onStatus(whole ? t('{0} se ha movido a la Papelera', name) : t('{0} {1} a la Papelera', res.removed, res.removed === 1 ? t('fichero movido') : t('ficheros movidos')))
-    if (whole) onBack()
-  }
+  const { deleteGame, deleteDialog } = useGameDeletion(onStatus)
 
   const isHomebrew = titleId.startsWith('addon:')
   const m = game?.meta ?? catalogMeta
@@ -275,36 +258,24 @@ export function TitleDetail({
               <h2>{t('Ficheros')}</h2>
               <button
                 className="ghost danger"
-                onClick={() => setToDelete([game.baseFile, ...game.updates, ...game.dlc].filter((f): f is GameFile => !!f))}
+                onClick={() => deleteGame(gameDeleteTarget(game), undefined, (whole) => whole && onBack())}
               >
                 {t('Eliminar juego')}
               </button>
             </div>
-            {toDelete && (
-              <div className="confirm" role="alertdialog" aria-label={t('Confirmar eliminación')}>
-                <p>
-                  {toDelete.length === 1 ? t('Se moverá {0}', toDelete[0].fileName) : t('Se moverán {0} ficheros', toDelete.length)} (
-                  {formatSize(toDelete.reduce((n, f) => n + f.size, 0))}{t(') a la Papelera de reciclaje.')} {toDelete.length === 1 ? t('Podrás recuperarlo desde ahí.') : t('Podrás recuperarlos desde ahí.')}
-                  {toDelete.some((f) => f === game.baseFile) && ` ${t('Las horas jugadas y las partidas guardadas de Eden se conservan.')}`}
-                </p>
-                <div className="actions">
-                  <button className="play danger" disabled={deleting} onClick={confirmDelete}>
-                    {deleting ? t('Moviendo…') : t('Mover a la Papelera')}
-                  </button>
-                  <button className="ghost" disabled={deleting} onClick={() => setToDelete(null)}>
-                    {t('Cancelar')}
-                  </button>
-                </div>
-              </div>
-            )}
             <table className="files">
               <tbody>
                 {game.baseFile && <FileRow label={isHomebrew ? 'Homebrew' : t('Juego base')} f={game.baseFile} />}
                 {game.updates.map((f) => (
-                  <FileRow key={f.path} label={t('Actualización {0}', formatVersion(f.version))} f={f} onDelete={() => setToDelete([f])} />
+                  <FileRow
+                    key={f.path}
+                    label={t('Actualización {0}', formatVersion(f.version))}
+                    f={f}
+                    onDelete={() => deleteGame(gameDeleteTarget(game), [f])}
+                  />
                 ))}
                 {game.dlc.map((f) => (
-                  <FileRow key={f.path} label="DLC" f={f} onDelete={() => setToDelete([f])} />
+                  <FileRow key={f.path} label="DLC" f={f} onDelete={() => deleteGame(gameDeleteTarget(game), [f])} />
                 ))}
               </tbody>
             </table>
@@ -345,6 +316,7 @@ export function TitleDetail({
           </dl>
         )}
       </div>
+      {deleteDialog}
     </article>
   )
 }

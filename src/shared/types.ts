@@ -485,6 +485,9 @@ export interface Api {
   revealGame(titleId: string): Promise<void>
 
   catalogQuery(q: CatalogQuery): Promise<CatalogPage>
+  /** Lista de deseos con metadatos, en el orden en que se añadieron. */
+  wishlistItems(): Promise<CatalogItem[]>
+  onWishlistChanged(cb: () => void): () => void
   catalogYears(): Promise<number[]>
   similar(titleId: string): Promise<CatalogItem[]>
   isWished(titleId: string): Promise<boolean>
