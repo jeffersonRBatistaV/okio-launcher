@@ -1,0 +1,78 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: 'M PLUS Rounded 1c', 'Segoe UI', system-ui, sans-serif;
+  user-select: none;
+  cursor: default;
+}
+
+#root {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
+/* Entra desde abajo, se queda y se va sola: la ventana se cierra al acabar la animación (HINT_MS). */
+.hint {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: 999px;
+  background: rgb(16 18 22 / 0.86);
+  color: rgb(255 255 255 / 0.72);
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.45);
+  animation: hint 7s ease both;
+}
+
+.lead {
+  color: #fff;
+  font-weight: 700;
+  padding-right: 6px;
+  margin-right: 2px;
+  border-right: 1px solid rgb(255 255 255 / 0.18);
+}
+
+.keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 2px 9px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.12);
+  border-bottom: 2px solid #29c4e6;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  font-size: 14px;
+  text-align: center;
+}
+
+@keyframes hint {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  5%,
+  92% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}

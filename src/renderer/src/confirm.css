@@ -1,0 +1,129 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: 'M PLUS Rounded 1c', 'Segoe UI', system-ui, sans-serif;
+  user-select: none;
+  cursor: default;
+}
+
+#root {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
+.card {
+  box-sizing: border-box;
+  width: calc(100% - 40px);
+  padding: 26px 28px 24px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 24px;
+  background: rgb(16 18 22 / 0.98);
+  color: #fff;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.55);
+  animation: pop 0.18s ease both;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+p {
+  margin: 0 0 22px;
+  font-size: 15px;
+  line-height: 1.45;
+  color: rgb(255 255 255 / 0.68);
+}
+
+p b {
+  color: #fff;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+}
+
+button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 54px;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  background: rgb(255 255 255 / 0.08);
+  color: rgb(255 255 255 / 0.85);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    transform 0.1s ease;
+}
+
+button.stop.on {
+  background: #e5484d;
+  color: #fff;
+}
+
+button.stay.on {
+  background: rgb(255 255 255 / 0.16);
+  color: #fff;
+}
+
+button.on {
+  border-color: #29c4e6;
+}
+
+button:active {
+  transform: scale(0.97);
+}
+
+button:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+kbd:empty {
+  display: none;
+}
+
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.28);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* En el mando, los botones van redondos, como en el propio mando. */
+kbd.pad {
+  border-radius: 999px;
+  padding: 0;
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
