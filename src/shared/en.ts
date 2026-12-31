@@ -848,5 +848,12 @@ export const EN: Record<string, string> = {
   'Abre Eden una vez y ciérralo para que cree su configuración. Después vuelve aquí.': 'Open Eden once and close it so it creates its settings. Then come back here.',
   'No se pudo reconocer la tarjeta gráfica de este PC': 'Could not recognize this PC’s graphics card',
   'Cierra Eden antes de cambiar su configuración.': 'Close Eden before changing its settings.',
-  'No hay nada que deshacer': 'There is nothing to undo'
+  'No hay nada que deshacer': 'There is nothing to undo',
+  'Eden encontrado en {0}': 'Eden found in {0}',
+  'Descargando Eden…': 'Downloading Eden…',
+  'Eden ya no está en su carpeta. Restáuralo desde Inicio, la Biblioteca o Ajustes.': 'Eden is no longer in its folder. Restore it from Home, Library or Settings.',
+  'Restaurar Eden': 'Restore Eden',
+  'Eden ya no está en su carpeta. Restáuralo para jugar.': 'Eden is no longer in its folder. Restore it to play.',
+  'Eden ya no está en su carpeta.': 'Eden is no longer in its folder.',
+  'Eden ya no está en esta carpeta. Restaurarlo no toca las partidas, claves ni ajustes que sigan en este PC.': 'Eden is no longer in this folder. Restoring it does not touch any saves, keys or settings still on this PC.'
 }

@@ -201,6 +201,8 @@ export interface TitleDbStatus {
 export interface LibraryState {
   games: Game[]
   edenExe: string | null
+  /** Había un Eden configurado y se borró o se movió: se ofrece restaurarlo. */
+  edenMissing: boolean
   gameDirs: string[]
   titledb: TitleDbStatus
   /** Ficheros que no se pudieron identificar. */
@@ -419,7 +421,10 @@ export interface DownloadProgress {
 }
 
 export interface EdenStatus {
+  /** null si no hay o ya no está en su sitio. */
   exe: string | null
+  /** Había un Eden configurado y se borró o se movió. */
+  missing: boolean
   /** Deducida de la ruta; null si no se sabe. */
   version: string | null
   /** Instalado por Okio (en %LOCALAPPDATA%\\Okio\\eden). */

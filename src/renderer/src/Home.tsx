@@ -270,7 +270,16 @@ export function Home({
           >
             {t('Eliminar')}
           </button>
-          {!lib?.edenExe && <span className="muted">{t('Instala o elige Eden en Ajustes para jugar.')}</span>}
+          {lib && !lib.edenExe && (
+            <button className="ghost big" data-nav-up=".tile.focused" data-nav-down=".tray-tabs .chip.active" onClick={() => void api.edenInstall()}>
+              {lib.edenMissing ? t('Restaurar Eden') : t('Instalar Eden')}
+            </button>
+          )}
+          {lib && !lib.edenExe && (
+            <span className="muted">
+              {lib.edenMissing ? t('Eden ya no está en su carpeta. Restáuralo para jugar.') : t('Instala o elige Eden en Ajustes para jugar.')}
+            </span>
+          )}
         </div>
       )}
 

@@ -176,9 +176,9 @@ export function Library({
 
       {lib && !lib.edenExe && (
         <div className="banner warn">
-          {t('No encuentro')} <code>eden.exe</code>.{' '}
+          {lib.edenMissing ? t('Eden ya no está en su carpeta.') : <>{t('No encuentro')} <code>eden.exe</code>.</>}{' '}
           <button className="link" onClick={() => run(async () => (await api.edenInstall(), api.getLibrary()))}>
-            {t('Instalar Eden')}
+            {lib.edenMissing ? t('Restaurar Eden') : t('Instalar Eden')}
           </button>{' '}
           {t('o')}{' '}
           <button className="link" onClick={() => run(api.pickEden)}>

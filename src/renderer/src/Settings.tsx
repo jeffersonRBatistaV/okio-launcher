@@ -119,6 +119,8 @@ export function Settings({
                     ? <span className="error">{eden.installError}</span>
                     : eden?.checkError
                       ? eden.checkError
+                      : eden?.missing
+                        ? t('Eden ya no está en esta carpeta. Restaurarlo no toca las partidas, claves ni ajustes que sigan en este PC.')
                       : eden?.updateAvailable
                         ? t('Hay una versión nueva: {0}. Tu configuración y tus partidas se conservan.', eden.latest)
                         : eden?.latest && eden.version
@@ -131,7 +133,7 @@ export function Settings({
             <div className="setting-actions-inline">
               {(!eden?.exe || eden.updateAvailable || (eden.latest && !eden.version)) && !eden?.portable && (
                 <button className="ghost" disabled={!!eden?.installing || !!eden?.running} onClick={() => api.edenInstall()}>
-                  {!eden?.exe ? t('Instalar Eden') : eden.updateAvailable ? t('Actualizar a {0}', eden.latest) : t('Instalar {0}', eden.latest)}
+                  {!eden?.exe ? (eden?.missing ? t('Restaurar Eden') : t('Instalar Eden')) : eden.updateAvailable ? t('Actualizar a {0}', eden.latest) : t('Instalar {0}', eden.latest)}
                 </button>
               )}
               <button

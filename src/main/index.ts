@@ -252,7 +252,8 @@ async function scan(): Promise<LibraryState> {
   games.sort((a, b) => a.name.localeCompare(b.name, 'es'))
   state = {
     games,
-    edenExe: settings.edenExe,
+    edenExe: presentEden(),
+    edenMissing: edenMissing(),
     gameDirs: [...dirs.map((d) => d.path), ...settings.extraDirs],
     titledb: titledb.status,
     unidentified,
@@ -338,6 +339,23 @@ function backupRoot(): string {
 const declinedOffers = new Set<string>()
 const coversDir = () => join(app.getPath('userData'), 'covers')
 const sessionsPath = () => join(app.getPath('userData'), 'sessions.json')
+
+/** El eden.exe configurado, solo si sigue en su sitio. */
+function presentEden(): string | null {
+  return settings.edenExe && existsSync(settings.edenExe) ? settings.edenExe : null
+}
+
+/** Había un Eden configurado, pero se borró o se movió. La ruta se conserva por si vuelve (disco externo). */
+function edenMissing(): boolean {
+  return !!settings.edenExe && !presentEden()
+}
+
+/** Si Eden aparece o desaparece con Okio abierto, la interfaz se entera al volver a la ventana. */
+async function refreshEdenPresence(): Promise<void> {
+  if (!state || edenInstalling || state.edenExe === presentEden()) return
+  win?.webContents.send('library:changed', await scan())
+  sendEdenStatus()
+}
 
 function edenData(): string | null {
   return edenDataRoot(settings.edenExe)
@@ -665,11 +683,12 @@ function endCover(): void {
 const LOADING_MAX_MS = 90_000
 
 function edenStatus(): EdenStatus {
-  const exe = settings.edenExe
+  const exe = presentEden()
   const version = exe ? versionFromPath(exe) : null
   const managed = !!exe && exe.toLowerCase().startsWith(edenBaseDir().toLowerCase())
   return {
     exe,
+    missing: edenMissing(),
     version,
     managed,
     portable: !!exe && isPortable(exe),
@@ -814,13 +833,26 @@ async function installEden(): Promise<EdenStatus> {
     edenInstallError = t('Tu Eden es portable (tiene carpeta "user"): actualízalo a mano para no perder sus datos')
     return edenStatus()
   }
+  edenInstallError = undefined
+  // Restaurar: si Eden solo cambió de carpeta, se usa ese en vez de bajar otro.
+  const moved = edenMissing() ? await findEdenExe() : null
+  if (moved) {
+    settings.edenExe = moved
+    await saveSettings()
+    win?.webContents.send('library:changed', await scan())
+    sendEdenStatus()
+    progress(t('Eden encontrado en {0}', dirname(moved)))
+    return edenStatus()
+  }
+  if (!presentEden()) progress(t('Descargando Eden…'))
   if (!edenLatest) await checkEden()
   const rel = edenLatest
   if (!rel) {
     edenInstallError = edenCheckError ?? t('No se encontró ninguna versión de Eden')
+    sendEdenStatus()
+    progress(edenInstallError)
     return edenStatus()
   }
-  edenInstallError = undefined
   const firstInstall = !settings.edenExe
   edenInstalling = { received: 0, total: 0 }
   sendEdenStatus()
@@ -835,6 +867,7 @@ async function installEden(): Promise<EdenStatus> {
     progress(t('Eden {0} instalado', rel.version))
   } catch (err) {
     edenInstallError = t('No se pudo instalar: {0}', String(err).replace(/^Error: /, ''))
+    progress(edenInstallError)
   } finally {
     edenInstalling = null
   }
@@ -1015,6 +1048,10 @@ async function launch(titleId: string, cloud?: 'use' | 'local'): Promise<{ ok: b
   const exe = settings.edenExe
   if (!exe) return { ok: false, error: t('No se ha configurado eden.exe') }
   if (edenInstalling) return { ok: false, error: t('Eden se está actualizando, espera un momento') }
+  if (!existsSync(exe)) {
+    void refreshEdenPresence()
+    return { ok: false, error: t('Eden ya no está en su carpeta. Restáuralo desde Inicio, la Biblioteca o Ajustes.') }
+  }
   const game = findGame(titleId)
   if (!game?.baseFile) return { ok: false, error: t('No hay fichero base para este juego') }
   if (running) {
@@ -2256,6 +2293,7 @@ function createWindow(): void {
     })
   }
   const sendFullscreen = () => win?.webContents.send('window:fullscreen', win.isFullScreen())
+  win.on('focus', () => void refreshEdenPresence())
   win.on('enter-full-screen', sendFullscreen)
   win.on('leave-full-screen', sendFullscreen)
   // Los enlaces y ventanas nuevas se abren en el navegador, no dentro de la app.
