@@ -36,3 +36,18 @@ test('t cambia de idioma y rellena los valores', () => {
   assert.equal(t('Un texto sin traducir'), 'Un texto sin traducir')
   assert.equal(locale(), 'en-US')
 })
+
+test('retranslate: un texto guardado en un idioma sale en el actual', async () => {
+  const { retranslate, setLang } = await import('../src/shared/i18n.ts')
+  try {
+    setLang('es')
+    assert.equal(retranslate('No peers available for this torrent right now'), 'No hay peers disponibles para este torrent ahora mismo')
+    assert.equal(retranslate('Could not copy: a.nsp, b.nsp'), 'No se ha podido copiar: a.nsp, b.nsp')
+    assert.equal(retranslate('algo que nadie tradujo'), 'algo que nadie tradujo')
+    setLang('en')
+    assert.equal(retranslate('No se pudieron obtener los metadatos del torrent'), "Couldn't get the torrent's metadata")
+    assert.equal(retranslate("Couldn't get the torrent's metadata"), "Couldn't get the torrent's metadata")
+  } finally {
+    setLang('es')
+  }
+})

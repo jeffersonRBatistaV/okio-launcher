@@ -3,6 +3,9 @@ import { buttonOrder, defaultPadConfig, PAD_BUTTONS, type PadConfig } from '../.
 import { openKeyboard } from './keyboard.ts'
 import { playSound, type Sound } from './sounds.ts'
 
+/** Okio de pruebas fuera de pantalla (?nopads): no lee los mandos, que serían los de quien esté jugando. */
+const NO_PADS = typeof location !== 'undefined' && new URLSearchParams(location.search).has('nopads')
+
 /**
  * Navegación con mando y con las flechas del teclado.
  * El foco salta al elemento más cercano en la dirección pedida (navegación espacial),
@@ -265,7 +268,8 @@ export function setPadCapture(fn: ((button: number) => void) | null): void {
 }
 
 /** Campos de texto que se rellenan con el teclado en pantalla al pulsar A. */
-export function isTextField(el: Element | null): el is HTMLInputElement {
+export function isTextField(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
+  if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled
   return el instanceof HTMLInputElement && ['text', 'search', 'url', ''].includes(el.type) && !el.readOnly && !el.disabled
 }
 
@@ -349,7 +353,7 @@ export function usePad(handlers: PadHandlers): boolean {
     }
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick)
-      const pads = [...(navigator.getGamepads?.() ?? [])].filter((p): p is Gamepad => !!p && p.connected)
+      const pads = NO_PADS ? [] : [...(navigator.getGamepads?.() ?? [])].filter((p): p is Gamepad => !!p && p.connected)
       const any = pads.length > 0
       setConnected((c) => (c === any ? c : any))
       if (!any) return

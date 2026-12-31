@@ -50,14 +50,19 @@ interface Install {
   version: string | null
 }
 
-function regQuery(key: string): Promise<string> {
+function regQuery(key: string, extra: string[] = []): Promise<string> {
   return new Promise((resolve) => {
     let out = ''
-    const p = spawn('reg.exe', ['query', key], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    const p = spawn('reg.exe', ['query', key, ...extra], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
     p.stdout.on('data', (d) => (out += String(d)))
     p.on('error', () => resolve(''))
     p.on('close', () => resolve(out))
   })
+}
+
+/** Claves de la salida de «reg query /s /f»: las líneas que empiezan por HKEY_. */
+function uninstallKeys(output: string): string[] {
+  return output.split(/\r?\n/).filter((l) => /^HKEY_/i.test(l)).map((l) => l.trim().replace(/^HKEY_LOCAL_MACHINE/i, 'HKLM'))
 }
 
 function regValue(output: string, name: string): string | null {
@@ -67,10 +72,16 @@ function regValue(output: string, name: string): string | null {
 }
 
 async function findInstall(): Promise<Install | null> {
-  const keys = [
-    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sunshine',
-    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sunshine'
+  const roots = [
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
   ]
+  // El instalador antiguo usa la clave «Sunshine»; el MSI actual, un GUID con DisplayName «Sunshine».
+  const keys = roots.map((r) => `${r}\\Sunshine`)
+  for (const root of roots) {
+    const found = await regQuery(root, ['/s', '/f', 'Sunshine', '/d', '/e'])
+    keys.push(...uninstallKeys(found))
+  }
   let installLocation: string | null = null
   let displayVersion: string | null = null
   for (const key of keys) {

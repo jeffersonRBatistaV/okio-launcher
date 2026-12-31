@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AddonMeta, CatalogItem, CatalogQuery, Game, HomeRow, LibraryState, Price } from '../../shared/types.ts'
 import { EmptyState, Facts, GeneratedArt, ICONS } from './components.tsx'
 import { playSound } from './sounds.ts'
-import { api, formatDate, formatHours, isHomebrewKey, thumb, timeAgo } from './util.ts'
+import { api, formatDate, formatHours, isHomebrewKey, launchMessage, thumb, timeAgo } from './util.ts'
 import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 
 export interface Nav {
@@ -105,7 +105,8 @@ export function Home({
 
   async function play(g: Game) {
     const res = await api.launch(g.titleId)
-    nav.onStatus(res.ok ? t('Abriendo {0} en Eden', g.meta?.name ?? g.name) : `Error: ${res.error}`)
+    const msg = launchMessage(res, g.meta?.name ?? g.name)
+    if (msg) nav.onStatus(msg)
   }
 
   function choose(i: number) {

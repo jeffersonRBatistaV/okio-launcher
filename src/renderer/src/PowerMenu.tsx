@@ -12,7 +12,7 @@ const ASK: Record<'restart' | 'shutdown', { title: string; button: string }> = {
  * Menú de energía, como en una consola: suspender, reiniciar o apagar el PC, o cerrar Okio.
  * Reiniciar y apagar piden confirmación. Se maneja con el mando (B cierra) y con el teclado (Esc).
  */
-export function PowerMenu({ onClose, playing }: { onClose: () => void; playing: string | null }) {
+export function PowerMenu({ onClose, onError, playing }: { onClose: () => void; onError: (msg: string) => void; playing: string | null }) {
   const [ask, setAsk] = useState<'restart' | 'shutdown' | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
@@ -47,7 +47,7 @@ export function PowerMenu({ onClose, playing }: { onClose: () => void; playing: 
 
   const run = (a: PowerAction) => {
     onClose()
-    void api.power(a)
+    void api.power(a).then((err) => err && onError(err), () => onError(t('No se ha podido hablar con Windows.')))
   }
 
   return (

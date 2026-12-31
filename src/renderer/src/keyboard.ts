@@ -22,8 +22,9 @@ const SYMBOLS = [
 ]
 
 /** Escribe en un input de React: el valor se pone con el setter nativo y se avisa con «input». */
-export function setFieldValue(input: HTMLInputElement, value: string): void {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+export function setFieldValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(input, value)
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
@@ -35,7 +36,7 @@ export function applyKey(text: string, key: string, max = 200): string {
   return [...text].length >= max ? text : text + key
 }
 
-export function openKeyboard(input: HTMLInputElement): void {
+export function openKeyboard(input: HTMLInputElement | HTMLTextAreaElement): void {
   document.querySelector('[data-pad-modal]')?.remove()
   const max = input.maxLength > 0 ? input.maxLength : 200
   let upper = false

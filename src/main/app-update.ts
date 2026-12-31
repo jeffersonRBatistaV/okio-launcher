@@ -118,6 +118,9 @@ export async function latestAppRelease(arch: string, currentVersion: string): Pr
     headers: { 'User-Agent': `${USER_AGENT}/${currentVersion}`, Accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(15_000)
   })
+  // 404: el repositorio no es público (o aún no existe): no hay versiones que ofrecer.
+  if (res.status === 404) return null
+  if (res.status === 403 || res.status === 429) throw new Error(t('GitHub limita las consultas; prueba dentro de un rato'))
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return pickAppRelease(await res.json(), arch)
 }

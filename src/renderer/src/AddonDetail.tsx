@@ -2,7 +2,7 @@ import { t } from '../../shared/i18n.ts'
 import { useEffect, useState } from 'react'
 import type { AddonMeta, AddonSource, DownloadProgress, LibraryState } from '../../shared/types.ts'
 import { Description, Facts, Hero, Screenshots, SourceList } from './components.tsx'
-import { api, formatDate, thumb } from './util.ts'
+import { api, formatDate, launchMessage, thumb } from './util.ts'
 import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 
 /** Ficha de un elemento de un addon (p. ej. un juego homebrew). */
@@ -64,7 +64,8 @@ export function AddonDetail({
   async function play() {
     if (!installedKey) return
     const res = await api.launch(installedKey)
-    onStatus(res.ok ? t('Abriendo {0} en Eden', meta.name) : `Error: ${res.error}`)
+    const msg = launchMessage(res, meta.name)
+    if (msg) onStatus(msg)
   }
 
 

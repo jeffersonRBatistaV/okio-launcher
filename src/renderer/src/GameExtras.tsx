@@ -218,6 +218,7 @@ export function SavesSection({
         </div>
       </div>
       <p className="muted small">{t('Okio copia tu partida cada vez que cierras el juego y guarda las 10 últimas. Las copias que haces tú no se borran solas.')}</p>
+      {extras.cloud && <p className="muted small">☁ {t('Las copias están en {0} y se comparten con tus otros PC.', extras.cloud)}</p>}
       {extras.backups.length === 0 ? (
         <p className="muted">{t('Aún no hay copias. La primera se hará al cerrar el juego.')}</p>
       ) : (
@@ -228,6 +229,7 @@ export function SavesSection({
                 <b>{fullDate(b.createdAt)}</b>
                 <span className="muted small">
                   {REASON[b.reason]} · {formatSize(b.size)} · {timeAgo(b.createdAt)}
+                  {b.device && extras.cloud && ` · ☁ ${b.device}`}
                 </span>
               </div>
               {confirm === b.id ? (

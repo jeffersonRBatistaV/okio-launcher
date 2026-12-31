@@ -5,12 +5,18 @@ import type { CatalogItem, Game, LibraryState } from '../../shared/types.ts'
 import { EmptyState, ICONS, SkeletonGrid } from './components.tsx'
 import { GameCard, ItemCard } from './rows.tsx'
 import { StatsPanel } from './Stats.tsx'
+import { StoragePanel } from './Storage.tsx'
+import { STATUS_ICON, statusLabel } from './Journal.tsx'
+import { GAME_STATUSES, type GameStatus } from '../../shared/journal.ts'
+import { gameBytes } from '../../shared/storage.ts'
 import { api, formatHours, isHomebrewKey } from './util.ts'
 
 /** Filtros fijos, o una colección: "col:<id>". */
 type Filter = 'all' | 'switch' | 'homebrew' | 'played' | 'unplayed' | 'wishlist' | `col:${string}`
-type Sort = 'recent' | 'hours' | 'name' | 'added'
+type Sort = 'recent' | 'hours' | 'name' | 'added' | 'size'
 type WishSort = 'added' | 'released' | 'name'
+/** Filtro por estado del diario: 'any' = todos, 'none' = sin estado. */
+type StatusFilter = 'any' | 'none' | GameStatus
 
 const FILTERS: { id: Filter; label: string; test: (g: Game) => boolean }[] = [
   { id: 'all', label: t('Todos'), test: () => true },
@@ -24,10 +30,11 @@ const SORTS: Record<Sort, (a: Game, b: Game) => number> = {
   recent: (a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || a.name.localeCompare(b.name, 'es'),
   hours: (a, b) => b.playSeconds - a.playSeconds || a.name.localeCompare(b.name, 'es'),
   name: (a, b) => a.name.localeCompare(b.name, 'es'),
-  added: (a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)
+  added: (a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0),
+  size: (a, b) => gameBytes(b) - gameBytes(a)
 }
 
-let saved: { filter: Filter; sort: Sort; stats: boolean } = { filter: 'all', sort: 'recent', stats: false }
+let saved: { filter: Filter; sort: Sort; stats: boolean; storage: boolean; status: StatusFilter } = { filter: 'all', sort: 'recent', stats: false, storage: false, status: 'any' }
 
 /** Un juego al azar entre los que se pueden jugar (de la lista que se ve, si hay alguno). */
 export function randomGame(games: Game[]): Game | null {
@@ -39,6 +46,7 @@ export function Library({
   lib,
   busy,
   run,
+  onImport,
   onOpen,
   onStatus,
   libraryVersion
@@ -46,6 +54,7 @@ export function Library({
   lib: LibraryState | null
   busy: boolean
   run: (task: () => Promise<LibraryState>) => void
+  onImport: () => void
   onOpen: (titleId: string) => void
   onStatus: (s: string) => void
   libraryVersion: number
@@ -54,6 +63,8 @@ export function Library({
   const [filter, setFilterState] = useState<Filter>(saved.filter)
   const [sort, setSort] = useState<Sort>(saved.sort)
   const [showStats, setShowStats] = useState(saved.stats)
+  const [showStorage, setShowStorage] = useState(saved.storage)
+  const [status, setStatusFilter] = useState<StatusFilter>(saved.status)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -62,7 +73,7 @@ export function Library({
   const [wishlistError, setWishlistError] = useState(false)
   const [wishlistTick, setWishlistTick] = useState(0)
   const [wishSort, setWishSort] = useState<WishSort>('added')
-  saved = { filter, sort, stats: showStats }
+  saved = { filter, sort, stats: showStats, storage: showStorage, status }
   const setFilter = (f: Filter) => {
     setFilterState(f)
     setRenaming(null)
@@ -101,8 +112,9 @@ export function Library({
     const test = current
       ? (g: Game) => current.titleIds.includes(g.titleId)
       : FILTERS.find((f) => f.id === activeFilter)?.test
-    return test ? (lib?.games ?? []).filter((g) => test(g) && matches(g.name)).sort(SORTS[sort]) : []
-  }, [lib, query, activeFilter, current, sort])
+    const byStatus = (g: Game) => status === 'any' || (status === 'none' ? !g.status : g.status === status)
+    return test ? (lib?.games ?? []).filter((g) => test(g) && byStatus(g) && matches(g.name)).sort(SORTS[sort]) : []
+  }, [lib, query, activeFilter, current, sort, status])
 
   const wishGames = useMemo(() => {
     const matches = searchMatcher(query)
@@ -148,12 +160,19 @@ export function Library({
         <button className={`ghost ${showStats ? 'active' : ''}`} aria-pressed={showStats} onClick={() => setShowStats(!showStats)}>
           {t('Estadísticas')}
         </button>
+        <button className={`ghost ${showStorage ? 'active' : ''}`} aria-pressed={showStorage} onClick={() => setShowStorage(!showStorage)}>
+          {t('Espacio en disco')}
+        </button>
+        <button className="ghost" disabled={busy} title={t('Copia juegos a la carpeta de Okio (también puedes soltarlos en la ventana)')} onClick={onImport}>
+          {t('+ Añadir juegos')}
+        </button>
         <button className="ghost" disabled={busy} onClick={() => run(api.rescan)}>
           {t('Reescanear')}
         </button>
       </header>
 
       {showStats && lib && <StatsPanel games={lib.games} version={libraryVersion} />}
+      {showStorage && lib && <StoragePanel games={lib.games} onOpen={onOpen} onStatus={onStatus} />}
 
       {lib && !lib.edenExe && (
         <div className="banner warn">
@@ -218,9 +237,21 @@ export function Library({
               <option value="hours">{t('Más horas')}</option>
               <option value="name">A–Z</option>
               <option value="added">{t('Añadido recientemente')}</option>
+              <option value="size">{t('Más espacio')}</option>
             </>
           )}
         </select>
+        {!wishlistView && (
+          <select className="select" aria-label={t('Estado del juego')} value={status} onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}>
+            <option value="any">{t('Cualquier estado')}</option>
+            {GAME_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {STATUS_ICON[s]} {statusLabel(s)} ({(lib?.games ?? []).filter((g) => g.status === s).length})
+              </option>
+            ))}
+            <option value="none">{t('Sin estado')}</option>
+          </select>
+        )}
         {wishlistView ? (
           wishlist && (
             <span className="count">
@@ -347,13 +378,13 @@ export function Library({
           <EmptyState icon={ICONS.games} title={current.id === 'fav' ? t('Aún no tienes favoritos') : t('Colección vacía')}>
             {current.id === 'fav' ? t('Abre la ficha de un juego y pulsa ☆ Favorito.') : t('Abre la ficha de un juego y pulsa Colecciones para añadirlo aquí.')}
           </EmptyState>
-        ) : query || activeFilter !== 'all' ? (
+        ) : query || activeFilter !== 'all' || status !== 'any' ? (
           <EmptyState icon={ICONS.search} title={t('Nada coincide')}>
             {t('Prueba con otro nombre o quita el filtro.')}
           </EmptyState>
         ) : (
-          <EmptyState icon={ICONS.games} title={t('Aún no hay juegos')}>
-            {t('Okio busca en las carpetas de juegos de Eden y en las que añadas en Ajustes. Añade una y pulsa Reescanear.')}
+          <EmptyState icon={ICONS.games} title={t('Aún no hay juegos')} action={{ label: t('+ Añadir juegos'), onClick: onImport }}>
+            {t('Pulsa Añadir juegos o suelta aquí tus .nsp, .nsz, .xci o .xcz. Okio también busca en las carpetas de juegos de Eden y en las que añadas en Ajustes.')}
           </EmptyState>
         )
       ) : (

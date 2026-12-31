@@ -1,6 +1,7 @@
 import { getLang, LANGS, locale, t, type Lang } from '../../shared/i18n.ts'
 import { useEffect, useState } from 'react'
 import { LogoMark } from './Logo.tsx'
+import { CloudSavesSection } from './CloudSettings.tsx'
 import type { AppSettings, AppUpdateStatus, EdenStatus, LibraryState } from '../../shared/types.ts'
 import { setSoundsEnabled } from './sounds.ts'
 import { api, formatDate, formatSize } from './util.ts'
@@ -9,12 +10,15 @@ export function Settings({
   lib,
   busy,
   run,
-  eden
+  eden,
+  onTune
 }: {
   lib: LibraryState | null
   busy: boolean
   run: (task: () => Promise<LibraryState>) => void
   eden: EdenStatus | null
+  /** Abre la vista previa de la configuración recomendada de Eden. */
+  onTune: () => void
 }) {
   const [checking, setChecking] = useState(false)
   const [checkingApp, setCheckingApp] = useState(false)
@@ -146,6 +150,19 @@ export function Settings({
               </button>
             </div>
           </div>
+          {eden?.exe && (
+            <div className="setting">
+              <div>
+                <div className="setting-name">{t('Optimizar Eden')}</div>
+                <div className="setting-sub">{t('Ajusta Eden a la potencia de tu PC. Verás qué cambia antes de aplicarlo.')}</div>
+              </div>
+              <div className="setting-actions-inline">
+                <button className="ghost" disabled={!!eden.installing || !!eden.running} onClick={onTune}>
+                  {t('Ver recomendación')}
+                </button>
+              </div>
+            </div>
+          )}
           <label className="setting toggle">
             <div>
               <div className="setting-name">{t('Abrir en pantalla completa')}</div>
@@ -158,6 +175,8 @@ export function Settings({
             />
           </label>
         </section>
+
+        <CloudSavesSection s={s} setS={setS} />
 
         <section>
           <h2>{t('Interfaz')}</h2>

@@ -6,7 +6,8 @@ import { CriticPanel, loadRating, peekRating, scoreTone } from './critic.tsx'
 import { CollectionsPanel, EditPanel, ModsSection, SavesSection, ShotsSection, useGameExtras } from './GameExtras.tsx'
 import { withoutIntro } from './description.ts'
 import { ItemCard, Row } from './rows.tsx'
-import { api, eshopSearch, formatDate, formatHours, formatSize, formatVersion, timeAgo, youtubeSearch } from './util.ts'
+import { JournalSection, PlayHistory, STATUS_ICON, statusLabel } from './Journal.tsx'
+import { api, eshopSearch, formatDate, formatHours, formatSize, formatVersion, launchMessage, timeAgo, youtubeSearch } from './util.ts'
 import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 
 type SourceGroup = { addon: string; addonName: string; sources: AddonSource[] }
@@ -103,7 +104,8 @@ export function TitleDetail({
   async function play() {
     setLaunching(true)
     const res = await api.launch(titleId)
-    onStatus(res.ok ? t('Abriendo {0} en Eden', name) : `Error: ${res.error}`)
+    const msg = launchMessage(res, name)
+    if (msg) onStatus(msg)
     setTimeout(() => setLaunching(false), 3000)
   }
 
@@ -153,8 +155,13 @@ export function TitleDetail({
             </button>
           ))}
         <Facts className="facts pills" items={facts} />
-        {game && (game.playSeconds > 0 || game.lastPlayed) && (
+        {game && (game.playSeconds > 0 || game.lastPlayed || game.status) && (
           <div className="progress-line">
+            {game.status && (
+              <span className={`status-tag status-${game.status}`}>
+                {STATUS_ICON[game.status]} {statusLabel(game.status)}
+              </span>
+            )}
             {game.playSeconds > 0 && <span>{formatHours(game.playSeconds)} {t('jugadas')}</span>}
             {game.lastPlayed && <span>{t('Última partida')} {timeAgo(game.lastPlayed)}</span>}
           </div>
@@ -230,6 +237,13 @@ export function TitleDetail({
               onQueued={() => onStatus(t('{0} añadido a Descargas', name))}
               onDownloaded={() => onStatus(t('{0} descargado', name))}
             />
+          </>
+        )}
+
+        {game && (
+          <>
+            <JournalSection game={game} onStatus={onStatus} />
+            <PlayHistory titleId={titleId} version={extrasVersion} />
           </>
         )}
 

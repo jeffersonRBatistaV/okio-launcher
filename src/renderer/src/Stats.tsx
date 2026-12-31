@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import type { Game, PlayStats } from '../../shared/types.ts'
 import { api, formatHours } from './util.ts'
 
-function hm(seconds: number): string {
+export function hm(seconds: number): string {
   if (seconds < 60) return '0 min'
   const h = Math.floor(seconds / 3600)
   const m = Math.round((seconds % 3600) / 60)

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AddonMeta, CatalogItem, Game, Price } from '../../shared/types.ts'
 import { Facts, PosterCard } from './components.tsx'
 import { formatDate, formatHours, isHomebrewKey, timeAgo } from './util.ts'
+import { STATUS_ICON, statusLabel } from './Journal.tsx'
 
 /** Fila horizontal con desplazamiento, como las del Board de Stremio. */
 export function Row({
@@ -77,7 +78,15 @@ export function GameCard({ game, onOpen }: { game: Game; onOpen: () => void }) {
     <PosterCard
       name={game.name}
       image={game.meta?.iconUrl ?? game.meta?.bannerUrl}
-      badge={!game.baseFile ? t('Sin base') : isHomebrewKey(game.titleId) ? 'Homebrew' : undefined}
+      badge={
+        !game.baseFile
+          ? t('Sin base')
+          : game.status === 'finished' || game.status === 'completed'
+            ? `${STATUS_ICON[game.status]} ${statusLabel(game.status)}`
+            : isHomebrewKey(game.titleId)
+              ? 'Homebrew'
+              : undefined
+      }
       titleId={game.titleId}
       sub={sub || game.meta?.publisher || (isHomebrewKey(game.titleId) ? 'Homebrew' : game.titleId)}
       onOpen={onOpen}

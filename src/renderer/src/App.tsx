@@ -1,9 +1,12 @@
 import { locale, t } from '../../shared/i18n.ts'
 import { useEffect, useRef, useState } from 'react'
-import type { AddonMeta, CatalogQuery, EdenStatus, Game, LibraryState, ThemeMode } from '../../shared/types.ts'
+import type { AddonMeta, CatalogQuery, CloudOffer, EdenStatus, Game, LibraryState, ThemeMode } from '../../shared/types.ts'
 import { AddonDetail } from './AddonDetail.tsx'
 import { Addons } from './Addons.tsx'
 import { Calendar } from './Calendar.tsx'
+import { CloudOfferDialog } from './CloudOffer.tsx'
+import { EdenTuneDialog } from './EdenTune.tsx'
+import type { TuneReason } from '../../shared/eden-tune.ts'
 import { chordHold, newChordState, type ChordState } from './chord.ts'
 import { GeneratedArt, isRunning, useDownloads, useEden } from './components.tsx'
 import { Discover, presetDiscover, type DiscoverTab } from './Discover.tsx'
@@ -22,7 +25,7 @@ import { gameDeleteTarget, useGameDeletion } from './DeleteGame.tsx'
 import { Settings } from './Settings.tsx'
 import { setSoundsEnabled } from './sounds.ts'
 import { TitleDetail } from './TitleDetail.tsx'
-import { api, thumb } from './util.ts'
+import { api, launchMessage, thumb } from './util.ts'
 
 type Page = 'home' | 'library' | 'store' | 'downloads' | 'settings'
 type StoreTab = 'discover' | 'search' | 'calendar'
@@ -63,6 +66,12 @@ export default function App() {
   const [pad, setPad] = useState(defaultPadConfig)
   const [screensaver, setScreensaver] = useState(true)
   const [powerOpen, setPowerOpen] = useState(false)
+  /** Partida más nueva de otro PC en la nube, ofrecida antes de abrir un juego. */
+  const [cloudOffer, setCloudOffer] = useState<CloudOffer | null>(null)
+  useEffect(() => api.onCloudOffer(setCloudOffer), [])
+  /** Configuración recomendada de Eden; reason null si se abre desde Ajustes. */
+  const [edenTune, setEdenTune] = useState<{ reason: TuneReason | null } | null>(null)
+  useEffect(() => api.onEdenTuneOffer((reason) => setEdenTune((now) => now ?? { reason })), [])
   const progress = useDownloads()
   // Aviso de Windows al terminar una descarga, solo si Okio no está delante (si lo está, ya se ve).
   const lastStates = useRef<Record<string, string>>({})
@@ -87,8 +96,9 @@ export default function App() {
   const lastRunning = useRef<EdenStatus['running']>(null)
   /** Menú del clic derecho sobre un juego de la biblioteca. */
   const [menu, setMenu] = useState<{ x: number; y: number; game: Game } | null>(null)
-  /** Transición a pantalla completa mientras Eden arranca un juego. */
-  const [launching, setLaunching] = useState<{ titleId: string; name: string } | null>(null)
+  /** Transición a pantalla completa mientras Eden arranca un juego; held si Okio tapa la carga. */
+  const [launching, setLaunching] = useState<{ titleId: string; name: string; held: boolean } | null>(null)
+  const gameLoading = !!eden?.running?.loading
   const updateNoticed = useRef(false)
 
   function applyLibrary(s: LibraryState) {
@@ -123,7 +133,7 @@ export default function App() {
       setStatus(t('Hay una versión nueva de Eden ({0}). Actualízala en Ajustes.', eden.latest))
     }
     const prev = lastRunning.current
-    if (!prev && eden.running) setLaunching({ titleId: eden.running.titleId, name: eden.running.name })
+    if (!prev && eden.running) setLaunching({ titleId: eden.running.titleId, name: eden.running.name, held: eden.running.loading })
     if (prev && !eden.running) {
       const min = Math.round((Date.now() - prev.startedAt) / 60000)
       setStatus(min >= 1 ? t('Has jugado {0} min a {1}', min, prev.name) : t('{0} cerrado', prev.name))
@@ -187,12 +197,13 @@ export default function App() {
     return () => clearTimeout(t)
   }, [])
 
-  // La transición de inicio dura lo justo para que Eden abra su ventana encima.
+  // Si Okio tapa la carga, la transición sigue hasta que el juego ya se ve y luego se funde;
+  // si no, dura lo justo para que Eden abra su ventana encima.
   useEffect(() => {
-    if (!launching) return
-    const t = setTimeout(() => setLaunching(null), 2600)
+    if (!launching || gameLoading) return
+    const t = setTimeout(() => setLaunching(null), launching.held ? 600 : 2600)
     return () => clearTimeout(t)
-  }, [launching])
+  }, [launching, gameLoading])
 
   // Los avisos desaparecen solos, salvo el progreso del catálogo, que espera al siguiente mensaje.
   useEffect(() => {
@@ -227,6 +238,49 @@ export default function App() {
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('mouseup', onMouse)
+    }
+  }, [])
+
+  /** Copia juegos a la biblioteca (sin rutas, Okio pregunta cuáles). */
+  async function importGames(paths?: string[]) {
+    setBusy(true)
+    try {
+      const msg = await api.importGames(paths)
+      setStatus(msg)
+    } catch {
+      setStatus(t('No se han podido añadir los juegos.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Soltar ficheros de juego en cualquier parte de la ventana los añade a la biblioteca.
+  const [dropping, setDropping] = useState(false)
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files')
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      e.dataTransfer!.dropEffect = 'copy'
+      setDropping(true)
+    }
+    const leave = (e: DragEvent) => {
+      if (!e.relatedTarget) setDropping(false)
+    }
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setDropping(false)
+      const paths = api.filePaths([...(e.dataTransfer?.files ?? [])])
+      if (paths.length) void importGames(paths)
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
     }
   }, [])
 
@@ -452,7 +506,15 @@ export default function App() {
         ) : page === 'home' ? (
           <Home lib={lib} nav={nav} libraryVersion={libraryVersion} streamMode={streamMode} />
         ) : page === 'library' ? (
-          <Library lib={lib} busy={busy} run={run} onOpen={nav.openTitle} onStatus={setStatus} libraryVersion={libraryVersion} />
+          <Library
+            lib={lib}
+            busy={busy}
+            run={run}
+            onImport={() => void importGames()}
+            onOpen={nav.openTitle}
+            onStatus={setStatus}
+            libraryVersion={libraryVersion}
+          />
         ) : page === 'store' ? (
           storeTab === 'search' ? (
             <Search nav={nav} />
@@ -495,7 +557,7 @@ export default function App() {
             onSettings={(next) => setStopShortcut(next.stopShortcut)}
           />
         ) : (
-          <Settings lib={lib} busy={busy} run={run} eden={eden} />
+          <Settings lib={lib} busy={busy} run={run} eden={eden} onTune={() => setEdenTune({ reason: null })} />
         )}
       </main>
 
@@ -535,7 +597,8 @@ export default function App() {
           onClose={() => setMenu(null)}
           onPlay={async () => {
             const res = await api.launch(menu.game.titleId)
-            setStatus(res.ok ? t('Abriendo {0} en Eden', menu.game.meta?.name ?? menu.game.name) : `Error: ${res.error}`)
+            const msg = launchMessage(res, menu.game.meta?.name ?? menu.game.name)
+            if (msg) setStatus(msg)
           }}
           onOpen={() => nav.openTitle(menu.game.titleId)}
           onReveal={() => api.revealGame(menu.game.titleId)}
@@ -543,12 +606,27 @@ export default function App() {
         />
       )}
 
-      {powerOpen && <PowerMenu playing={eden?.running?.name ?? null} onClose={() => setPowerOpen(false)} />}
+      {powerOpen && <PowerMenu playing={eden?.running?.name ?? null} onClose={() => setPowerOpen(false)} onError={setStatus} />}
+      {cloudOffer && <CloudOfferDialog key={`${cloudOffer.titleId}/${cloudOffer.backupId}`} offer={cloudOffer} onStatus={setStatus} onClose={() => setCloudOffer(null)} />}
+      {edenTune && !eden?.running && !launching && !streamMode && !cloudOffer && !powerOpen && (
+        <EdenTuneDialog reason={edenTune.reason} onStatus={setStatus} onClose={() => setEdenTune(null)} />
+      )}
       {deleteDialog}
 
-      <Screensaver games={lib?.games ?? []} enabled={screensaver} blocked={!!eden?.running || !!launching || streamMode || powerOpen} />
+      <Screensaver games={lib?.games ?? []} enabled={screensaver} blocked={!!eden?.running || !!launching || streamMode || powerOpen || !!cloudOffer || !!edenTune} />
 
-      {launching && <LaunchOverlay {...launching} game={lib?.games.find((g) => g.titleId === launching.titleId)} />}
+      {launching && (
+        <LaunchOverlay {...launching} loading={gameLoading} game={lib?.games.find((g) => g.titleId === launching.titleId)} />
+      )}
+
+      {dropping && (
+        <div className="drop-hint" aria-hidden="true">
+          <div>
+            <b>{t('Suelta para añadir los juegos')}</b>
+            <span>{t('Se copian a la carpeta de Okio; los originales no se tocan.')}</span>
+          </div>
+        </div>
+      )}
 
       {status && (
         <div className="toast" role="status">
@@ -603,20 +681,64 @@ function NowPlaying({ running }: { running: NonNullable<EdenStatus['running']> }
   )
 }
 
-/** Pantalla de «Abriendo en Eden»: la portada del juego en grande sobre su propio color, difuminado. */
-function LaunchOverlay({ name, game }: { titleId: string; name: string; game?: Game }) {
+/** Lo que espera la pantalla de carga antes de ofrecer «Mostrar el juego». */
+const SLOW_LOAD_MS = 10_000
+
+/**
+ * Pantalla de «Abriendo en Eden»: la portada del juego en grande sobre su propio color, difuminado.
+ * Con held, tapa la carga del emulador hasta que el juego ya se ve; si tarda, deja mostrarlo ya.
+ */
+function LaunchOverlay({ name, game, held, loading }: { titleId: string; name: string; held: boolean; loading: boolean; game?: Game }) {
   const art = game?.meta?.iconUrl ?? game?.meta?.bannerUrl
   const back = game?.meta?.bannerUrl ?? art
+  const [slow, setSlow] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const showButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!loading) return
+    const t = setTimeout(() => setSlow(true), SLOW_LOAD_MS)
+    return () => clearTimeout(t)
+  }, [loading])
+  // Lo que había enfocado debajo no debe recibir el A del mando mientras tanto.
+  useEffect(() => {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+  }, [])
+  useEffect(() => {
+    if (slow && loading) showButton.current?.focus()
+  }, [slow, loading])
+  // B o Esc: lo mismo que «Mostrar el juego», pero solo cuando ya se ofrece.
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !held) return
+    const reveal = () => {
+      if (slow && loading) void api.revealEmulator()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') reveal()
+    }
+    el.addEventListener('padback', reveal)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      el.removeEventListener('padback', reveal)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [held, slow, loading])
+  const cls = held ? (loading ? 'launch held' : 'launch held leaving') : 'launch'
   return (
-    <div className="launch" role="status" aria-live="polite">
+    <div ref={ref} className={cls} role="status" aria-live="polite" data-pad-trap={held ? '' : undefined}>
       {back && <img className="launch-bg" src={thumb(back, 480)} alt="" />}
       <div className="launch-card">
         <div className="launch-art">{art ? <img src={thumb(art, 480)} alt="" /> : <GeneratedArt name={name} />}</div>
         <h2>{game?.meta?.name ?? name}</h2>
         <p>
           <span className="launch-dot" />
-          {t('Abriendo en Eden…')}
+          {slow && loading ? t('Preparando el juego…') : t('Abriendo en Eden…')}
         </p>
+        {slow && loading && (
+          <button ref={showButton} className="ghost launch-show" onClick={() => void api.revealEmulator()}>
+            {t('Mostrar el juego')}
+          </button>
+        )}
       </div>
     </div>
   )

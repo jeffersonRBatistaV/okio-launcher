@@ -1,5 +1,9 @@
 import type { Lang } from './i18n.ts'
 import type { PadConfig } from './pad-config.ts'
+import type { GameStatus } from './journal.ts'
+import type { EdenTunePlan, TuneReason } from './eden-tune.ts'
+
+export type { GameStatus } from './journal.ts'
 
 export type ContentKind = 'base' | 'update' | 'dlc'
 
@@ -79,6 +83,10 @@ export interface Game {
   addedAt: number | null
   /** Nombre o portada puestos a mano por el usuario (los originales están en meta). */
   custom?: { name?: string; cover?: string }
+  /** En qué punto vas con el juego (diario). */
+  status?: GameStatus
+  /** Nota propia sobre el juego. */
+  note?: string
 }
 
 /** Una colección propia ("Favoritos" siempre existe, con id "fav"). */
@@ -97,6 +105,26 @@ export interface SaveBackup {
   /** auto: al cerrar el juego; manual: pedida; restore: la partida que había antes de restaurar otra. */
   reason: 'auto' | 'manual' | 'restore'
   fingerprint?: string
+  /** Nombre del PC que hizo la copia (para las copias en la nube). */
+  device?: string
+}
+
+export type CloudProvider = 'onedrive' | 'gdrive' | 'custom'
+
+/** Una carpeta sincronizada por una nube (o elegida a mano). */
+export interface CloudFolder {
+  provider: CloudProvider
+  label: string
+  path: string
+}
+
+/** Copia de otro PC más nueva que la partida de aquí, ofrecida antes de jugar. */
+export interface CloudOffer {
+  titleId: string
+  name: string
+  backupId: string
+  device: string
+  createdAt: number
 }
 
 /** Un mod de Eden (carpeta en load/<TitleID>/). */
@@ -122,6 +150,8 @@ export interface GameExtras {
   mods: GameMod[]
   modsDir: string | null
   shots: GameShot[]
+  /** Nombre de la nube donde están las copias, o null si están en este PC. */
+  cloud: string | null
 }
 
 /** Una partida lanzada desde Okio (ms). */
@@ -146,7 +176,20 @@ export interface PlayStats {
   since: number | null
 }
 
-export type PowerAction = 'sleep' | 'restart' | 'shutdown'
+/** Partidas de un solo juego lanzadas desde Okio. */
+export interface GamePlayStats {
+  sessions: number
+  totalSeconds: number
+  averageSeconds: number
+  longestSeconds: number
+  firstPlayed: number | null
+  /** Días distintos en los que se jugó. */
+  days: number
+  /** Las últimas partidas, de la más nueva a la más vieja. */
+  recent: { start: number; seconds: number }[]
+}
+
+export type PowerAction ='sleep' | 'restart' | 'shutdown'
 
 export interface TitleDbStatus {
   state: 'ok' | 'missing' | 'downloading' | 'error'
@@ -254,6 +297,10 @@ export interface AppSettings {
   pad: PadConfig
   /** Idioma de la interfaz y del catálogo. */
   language: Lang
+  /** Carpeta de la nube donde van las copias de las partidas; null = solo en este PC. */
+  cloudSaves: (CloudFolder & { available: boolean }) | null
+  /** Nombre de este PC en las copias. */
+  deviceName: string
 }
 
 /** Tema de la interfaz: el de Windows, o claro / oscuro fijo. */
@@ -384,8 +431,8 @@ export interface EdenStatus {
   checkError?: string
   installing: { received: number; total: number } | null
   installError?: string
-  /** Juego abierto ahora desde Okio. */
-  running: { titleId: string; name: string; startedAt: number } | null
+  /** Juego abierto ahora desde Okio; loading mientras Okio tapa la pantalla de carga del emulador. */
+  running: { titleId: string; name: string; startedAt: number; loading: boolean } | null
 }
 
 /** Estado de actualizaciones de la propia app (releases de GitHub). */
@@ -435,7 +482,19 @@ export interface Api {
   getLibrary(): Promise<LibraryState>
   rescan(): Promise<LibraryState>
   updateTitleDb(): Promise<LibraryState>
-  launch(titleId: string): Promise<{ ok: boolean; error?: string }>
+  /**
+   * Abre un juego. Si en la nube hay una partida más nueva de otro PC y no se dice qué hacer,
+   * no lo abre: devuelve pending y avisa a la ventana con onCloudOffer.
+   * cloud: 'use' restaura antes esa copia; 'local' juega con la partida de aquí.
+   */
+  launch(titleId: string, cloud?: 'use' | 'local'): Promise<{ ok: boolean; error?: string; pending?: boolean }>
+  onCloudOffer(cb: (offer: CloudOffer) => void): () => void
+  /** Nubes encontradas en este PC. */
+  cloudDetect(): Promise<CloudFolder[]>
+  /** Elige dónde van las copias: una nube detectada, 'pick' para elegir carpeta, o null para dejarlas en este PC. */
+  setCloudSaves(target: CloudFolder | 'pick' | null): Promise<AppSettings>
+  /** Copia a la nube las copias que había en este PC. */
+  cloudMigrate(): Promise<{ copied: number; error?: string }>
   /**
    * Mueve a la Papelera ficheros de un juego de la biblioteca (todos si no se indican).
    * Solo acepta rutas que pertenezcan a ese juego.
@@ -450,6 +509,12 @@ export interface Api {
   /** Trae al frente la ventana del juego abierto. */
   focusEden(): Promise<void>
   onEdenStatus(cb: (s: EdenStatus) => void): () => void
+  /** Configuración recomendada de Eden para este PC: qué cambiaría (no escribe nada). */
+  edenTune(): Promise<EdenTunePlan>
+  edenTuneApply(): Promise<{ ok: boolean; error?: string }>
+  /** Devuelve los ajustes que cambió Okio a como estaban. */
+  edenTuneUndo(): Promise<{ ok: boolean; error?: string }>
+  onEdenTuneOffer(cb: (reason: TuneReason) => void): () => void
   /** Actualizaciones de Okio en GitHub. */
   appUpdateStatus(): Promise<AppUpdateStatus>
   appUpdateCheck(): Promise<AppUpdateStatus>
@@ -479,6 +544,10 @@ export interface Api {
   closeWindow(): Promise<void>
   onWindowFullscreen(cb: (on: boolean) => void): () => void
   addDir(): Promise<AppSettings>
+  /** Copia juegos a la carpeta de Okio y reescanea (sin rutas abre el selector). Devuelve el aviso a mostrar. */
+  importGames(paths?: string[]): Promise<string | null>
+  /** Ruta en disco de ficheros soltados en la ventana. */
+  filePaths(files: File[]): string[]
   removeDir(dir: string): Promise<AppSettings>
   openFolder(which: 'downloads' | 'data'): Promise<void>
   /** Abre el Explorador con el fichero del juego seleccionado. */
@@ -538,6 +607,8 @@ export interface Api {
   openEden(): Promise<{ ok: boolean; error?: string }>
   /** Cierra el juego abierto en Eden. */
   stopGame(): Promise<boolean>
+  /** Deja de tapar la carga del emulador y lo pone delante; false si no estaba cargando. */
+  revealEmulator(): Promise<boolean>
   /** Abre, encima del juego, el modal «¿Cerrar el juego?» (via: con qué se pidió, para mostrar sus botones). */
   askStopGame(via: 'pad' | 'keys'): Promise<void>
   /** Cierra ese modal y devuelve el foco al juego. */
@@ -564,10 +635,14 @@ export interface Api {
   setCustomCover(titleId: string, from: string | null): Promise<LibraryState>
 
   playStats(): Promise<PlayStats>
+  /** Partidas de un juego desde Okio. */
+  gamePlayStats(titleId: string): Promise<GamePlayStats>
+  /** Cambia el estado del diario (null lo quita) o la nota ('' la borra). */
+  setJournal(titleId: string, patch: { status?: GameStatus | null; note?: string | null }): Promise<LibraryState>
   setScreensaver(on: boolean): Promise<AppSettings>
   setAutoBackup(on: boolean): Promise<AppSettings>
   /** Suspende, reinicia o apaga el PC. */
-  power(action: PowerAction): Promise<void>
+  power(action: PowerAction): Promise<string | null>
 
   /** Okio se abrió con --stream desde Moonlight. */
   isStreamMode(): Promise<boolean>

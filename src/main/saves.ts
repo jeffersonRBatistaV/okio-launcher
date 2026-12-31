@@ -14,6 +14,8 @@ import type { SaveBackup } from '../shared/types.ts'
 export const KEEP_AUTO = 10
 
 const TITLE_RE = /^[0-9A-F]{16}$/
+/** Nombre que pone backupId: 20261221-105149123-auto. */
+const BACKUP_RE = /^\d{8}-\d{9}-(auto|manual|restore)$/
 
 function saveBase(dataRoot: string): string {
   return join(dataRoot, 'nand', 'user', 'save', '0000000000000000')
@@ -98,9 +100,19 @@ export async function listBackups(backupRoot: string, titleId: string): Promise<
   }
   const out: SaveBackup[] = []
   for (const name of names) {
+    // Las copias en conflicto que crea la nube («… (1)», «…-PC») no tienen un nombre válido.
+    if (!BACKUP_RE.test(name)) continue
     try {
       const meta = JSON.parse(await readFile(join(dir, name, 'meta.json'), 'utf8')) as SaveBackup
-      out.push({ id: name, createdAt: meta.createdAt, size: meta.size, reason: meta.reason, fingerprint: meta.fingerprint })
+      if (typeof meta.createdAt !== 'number') continue
+      out.push({
+        id: name,
+        createdAt: meta.createdAt,
+        size: meta.size,
+        reason: meta.reason,
+        fingerprint: meta.fingerprint,
+        ...(typeof meta.device === 'string' && meta.device ? { device: meta.device.slice(0, 64) } : {})
+      })
     } catch {
       // carpeta a medio copiar o ajena: no cuenta
     }
@@ -112,16 +124,9 @@ export async function listBackups(backupRoot: string, titleId: string): Promise<
  * Copia la partida de un juego. Si es automática y nada cambió desde la última copia,
  * no hace nada y devuelve null. También devuelve null si el juego no tiene partida.
  */
-export async function backupSave(
-  dataRoot: string,
-  backupRoot: string,
-  titleId: string,
-  reason: SaveBackup['reason'],
-  now = Date.now()
-): Promise<SaveBackup | null> {
-  const id = titleId.toUpperCase()
-  const dirs = await saveDirs(dataRoot, id)
-  if (!dirs.length) return null
+/** Huella y fecha más reciente de la partida actual de un juego, o null si no tiene. */
+export async function saveState(dataRoot: string, titleId: string): Promise<{ size: number; newest: number; fingerprint: string } | null> {
+  const dirs = await saveDirs(dataRoot, titleId)
   let size = 0
   let newest = 0
   let files = 0
@@ -132,7 +137,22 @@ export async function backupSave(
     files += w.files
   }
   if (!files) return null
-  const fingerprint = `${size}:${Math.round(newest)}:${files}`
+  return { size, newest, fingerprint: `${size}:${Math.round(newest)}:${files}` }
+}
+
+export async function backupSave(
+  dataRoot: string,
+  backupRoot: string,
+  titleId: string,
+  reason: SaveBackup['reason'],
+  now = Date.now(),
+  device?: string
+): Promise<SaveBackup | null> {
+  const id = titleId.toUpperCase()
+  const dirs = await saveDirs(dataRoot, id)
+  const st = dirs.length ? await saveState(dataRoot, id) : null
+  if (!st) return null
+  const { size, fingerprint } = st
   if (reason === 'auto') {
     const last = (await listBackups(backupRoot, id))[0]
     if (last?.fingerprint === fingerprint) return null
@@ -141,7 +161,8 @@ export async function backupSave(
   const target = join(backupRoot, id, name)
   await mkdir(target, { recursive: true })
   for (const d of dirs) await cp(d.dir, join(target, d.user), { recursive: true })
-  const backup: SaveBackup = { id: name, createdAt: now, size, reason, fingerprint }
+  const backup: SaveBackup = { id: name, createdAt: now, size, reason, fingerprint, ...(device ? { device } : {}) }
+  // meta.json va al final: una copia a medio subir a la nube no cuenta hasta tenerlo.
   await writeFile(join(target, 'meta.json'), JSON.stringify(backup, null, 2))
   await pruneBackups(backupRoot, id)
   return backup
@@ -160,13 +181,13 @@ export async function pruneBackups(backupRoot: string, titleId: string, keep = K
  * Vuelve a poner una copia como partida actual. Antes copia la partida actual
  * (motivo "restore"), para poder deshacerlo.
  */
-export async function restoreBackup(dataRoot: string, backupRoot: string, titleId: string, backup: string, now = Date.now()): Promise<void> {
+export async function restoreBackup(dataRoot: string, backupRoot: string, titleId: string, backup: string, now = Date.now(), device?: string): Promise<void> {
   const id = titleId.toUpperCase()
   if (!TITLE_RE.test(id) || !/^[\w-]+$/.test(backup)) throw new Error(t('Copia no válida'))
   const source = join(backupRoot, id, backup)
   const users = (await readdir(source, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
   if (!users.length) throw new Error(t('La copia está vacía'))
-  await backupSave(dataRoot, backupRoot, id, 'restore', now)
+  await backupSave(dataRoot, backupRoot, id, 'restore', now, device)
   const base = saveBase(dataRoot)
   for (const user of users) {
     const target = join(base, user, id)

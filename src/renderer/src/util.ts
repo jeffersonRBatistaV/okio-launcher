@@ -65,3 +65,12 @@ export function thumb(url: string | null | undefined, width = 336): string | und
   for (let i = 0; i < url.length; i++) h = (h * 31 + url.charCodeAt(i)) | 0
   return `zthumb://i${Math.abs(h) % 32}/?w=${width}&u=${encodeURIComponent(url)}`
 }
+
+/**
+ * Texto para la barra de estado tras pedir abrir un juego, o null si no hay que decir nada
+ * (pending: Okio está preguntando antes si usar una partida de la nube).
+ */
+export function launchMessage(res: { ok: boolean; error?: string; pending?: boolean }, name: string): string | null {
+  if (res.pending) return null
+  return res.ok ? t('Abriendo {0} en Eden', name) : `Error: ${res.error}`
+}

@@ -2,7 +2,7 @@ import { t } from '../../shared/i18n.ts'
 import { useState } from 'react'
 import type { DownloadProgress } from '../../shared/types.ts'
 import { EmptyState, Facts, GeneratedArt, ICONS, isRunning } from './components.tsx'
-import { api, formatSize, thumb } from './util.ts'
+import { api, formatSize, launchMessage, thumb } from './util.ts'
 import { remainingText, STALLED_SPEED } from './eta.ts'
 import { useGameDeletion } from './DeleteGame.tsx'
 
@@ -52,6 +52,7 @@ export function Downloads({
     .map((x) => x.p)
   const hasDone = list.some((p) => p.state === 'done')
   const { deleteGame, deleteDialog } = useGameDeletion(onStatus)
+  const failed = list.filter((p) => p.state === 'error')
 
   async function cancel(p: DownloadProgress) {
     await api.cancelDownload(p.key)
@@ -62,6 +63,11 @@ export function Downloads({
     <>
       <header className="topbar">
         <h1>{t('Descargas')}</h1>
+        {failed.length > 1 && (
+          <button className="ghost" onClick={() => failed.forEach((p) => void api.resumeDownload(p.key))}>
+            {t('Reintentar todas')}
+          </button>
+        )}
         {hasDone && (
           <button className="ghost" onClick={() => api.clearDownloads()}>
             {t('Quitar terminadas')}
@@ -91,11 +97,13 @@ export function Downloads({
                   <Facts
                     className="source-sub"
                     items={[
-                      p.fileName,
+                      p.fileName && <span title={p.fileName}>{p.fileName}</span>,
                       p.state === 'done'
                         ? formatSize(p.total || p.received)
                         : p.total
-                          ? t('{0} de {1}', formatSize(p.received), formatSize(p.total))
+                          ? p.received
+                            ? t('{0} de {1}', formatSize(p.received), formatSize(p.total))
+                            : formatSize(p.total)
                           : p.received
                             ? formatSize(p.received)
                             : null,
@@ -109,7 +117,7 @@ export function Downloads({
                       <span style={{ width: `${pct}%` }} />
                     </div>
                   )}
-                  {p.state === 'error' && p.error && <div className="error small">{t(p.error)}</div>}
+                  {p.state === 'error' && p.error && <div className="error small">{p.error}</div>}
                 </div>
                 <div className="download-actions">
                   {p.state === 'done' && p.homebrewKey && (
@@ -118,7 +126,8 @@ export function Downloads({
                       data-sound="play"
                       onClick={async () => {
                         const res = await api.launch(p.homebrewKey!)
-                        onStatus(res.ok ? t('Abriendo {0} en Eden', p.name) : `Error: ${res.error}`)
+                        const msg = launchMessage(res, p.name)
+                        if (msg) onStatus(msg)
                       }}
                     >
                       {t('Jugar')}

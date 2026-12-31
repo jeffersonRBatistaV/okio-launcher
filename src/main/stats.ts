@@ -1,4 +1,4 @@
-import type { PlaySession, PlayStats } from '../shared/types.ts'
+import type { GamePlayStats, PlaySession, PlayStats } from '../shared/types.ts'
 
 /*
  * Estadísticas a partir de las sesiones que Okio apunta al cerrar Eden
@@ -54,6 +54,25 @@ export function longestStreak(days: Set<number>): number {
     prev = d
   }
   return best
+}
+
+/** Historial de un juego: sus partidas desde Okio, la más larga y las últimas. */
+export function gameStats(sessions: PlaySession[], titleId: string, recent = 8): GamePlayStats {
+  const mine = sessions.filter((s) => s.titleId === titleId && s.end - s.start >= 60_000).sort((a, b) => a.start - b.start)
+  const secs = (s: PlaySession) => Math.round((s.end - s.start) / 1000)
+  const total = mine.reduce((n, s) => n + secs(s), 0)
+  return {
+    sessions: mine.length,
+    totalSeconds: total,
+    averageSeconds: mine.length ? Math.round(total / mine.length) : 0,
+    longestSeconds: mine.reduce((n, s) => Math.max(n, secs(s)), 0),
+    firstPlayed: mine[0]?.start ?? null,
+    days: new Set(mine.map((s) => dayStart(s.start))).size,
+    recent: mine
+      .slice(-recent)
+      .reverse()
+      .map((s) => ({ start: s.start, seconds: secs(s) }))
+  }
 }
 
 export function computeStats(sessions: PlaySession[], now = Date.now()): PlayStats {

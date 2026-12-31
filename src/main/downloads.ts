@@ -1,4 +1,4 @@
-import { t } from '../shared/i18n.ts'
+import { retranslate, t } from '../shared/i18n.ts'
 import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
@@ -311,7 +311,7 @@ export class Downloads {
       total: job.total,
       speed: job.speed,
       state: job.state,
-      error: job.error,
+      error: job.error && retranslate(job.error),
       pausable: job.state !== 'extracting',
       peers: job.torrent ? job.peers ?? 0 : undefined,
       detail: job.detail,

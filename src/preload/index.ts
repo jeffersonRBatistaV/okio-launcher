@@ -1,5 +1,6 @@
-import { contextBridge, ipcRenderer } from 'electron'
-import type { Api, AppUpdateStatus, DownloadProgress, EdenStatus, LibraryState, SunshineStatus } from '../shared/types.ts'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { TuneReason } from '../shared/eden-tune.ts'
+import type { Api, AppUpdateStatus, CloudOffer, DownloadProgress, EdenStatus, LibraryState, SunshineStatus } from '../shared/types.ts'
 
 function subscribe<T>(channel: string, cb: (value: T) => void): () => void {
   const listener = (_e: unknown, value: T) => cb(value)
@@ -11,7 +12,11 @@ const api: Api = {
   getLibrary: () => ipcRenderer.invoke('library:get'),
   rescan: () => ipcRenderer.invoke('library:rescan'),
   updateTitleDb: () => ipcRenderer.invoke('titledb:update'),
-  launch: (titleId) => ipcRenderer.invoke('game:launch', titleId),
+  launch: (titleId, cloud) => ipcRenderer.invoke('game:launch', titleId, cloud),
+  onCloudOffer: (cb) => subscribe<CloudOffer>('cloud:offer', cb),
+  cloudDetect: () => ipcRenderer.invoke('cloud:detect'),
+  setCloudSaves: (target) => ipcRenderer.invoke('settings:cloudSaves', target),
+  cloudMigrate: () => ipcRenderer.invoke('cloud:migrate'),
   deleteGameFiles: (titleId, paths) => ipcRenderer.invoke('game:delete', titleId, paths),
   pickEden: () => ipcRenderer.invoke('eden:pick'),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
@@ -20,6 +25,10 @@ const api: Api = {
   edenInstall: () => ipcRenderer.invoke('eden:install'),
   focusEden: () => ipcRenderer.invoke('eden:focus'),
   onEdenStatus: (cb) => subscribe<EdenStatus>('eden:status', cb),
+  edenTune: () => ipcRenderer.invoke('eden:tune'),
+  edenTuneApply: () => ipcRenderer.invoke('eden:tune:apply'),
+  edenTuneUndo: () => ipcRenderer.invoke('eden:tune:undo'),
+  onEdenTuneOffer: (cb) => subscribe<TuneReason>('eden:tune:offer', cb),
   appUpdateStatus: () => ipcRenderer.invoke('app:update:status'),
   appUpdateCheck: () => ipcRenderer.invoke('app:update:check'),
   appUpdateInstall: () => ipcRenderer.invoke('app:update:install'),
@@ -37,6 +46,8 @@ const api: Api = {
   setFullscreen: (on) => ipcRenderer.invoke('settings:fullscreen', on),
   setHideAdult: (on) => ipcRenderer.invoke('settings:hideAdult', on),
   addDir: () => ipcRenderer.invoke('settings:addDir'),
+  importGames: (paths) => ipcRenderer.invoke('games:import', paths),
+  filePaths: (files) => files.map((f) => webUtils.getPathForFile(f)).filter(Boolean),
   setSounds: (on) => ipcRenderer.invoke('settings:sounds', on),
   setOpenAtLogin: (on) => ipcRenderer.invoke('settings:openAtLogin', on),
   setTheme: (mode) => ipcRenderer.invoke('settings:theme', mode),
@@ -88,6 +99,7 @@ const api: Api = {
   setLanguage: (lang) => ipcRenderer.invoke('settings:language', lang),
   openEden: () => ipcRenderer.invoke('eden:openAlone'),
   stopGame: () => ipcRenderer.invoke('game:stop'),
+  revealEmulator: () => ipcRenderer.invoke('eden:reveal'),
   askStopGame: (via) => ipcRenderer.invoke('game:askStop', via),
   toggleCollection: (collectionId, titleId) => ipcRenderer.invoke('collections:toggle', collectionId, titleId),
   createCollection: (name, titleId) => ipcRenderer.invoke('collections:create', name, titleId),
@@ -102,6 +114,8 @@ const api: Api = {
   setCustomName: (titleId, name) => ipcRenderer.invoke('custom:name', titleId, name),
   setCustomCover: (titleId, from) => ipcRenderer.invoke('custom:cover', titleId, from),
   playStats: () => ipcRenderer.invoke('stats:get'),
+  gamePlayStats: (titleId) => ipcRenderer.invoke('stats:game', titleId),
+  setJournal: (titleId, patch) => ipcRenderer.invoke('journal:set', titleId, patch),
   setScreensaver: (on) => ipcRenderer.invoke('settings:screensaver', on),
   setAutoBackup: (on) => ipcRenderer.invoke('settings:autoBackup', on),
   power: (action) => ipcRenderer.invoke('power', action),

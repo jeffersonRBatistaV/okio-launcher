@@ -3,8 +3,9 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage,
 import { restoreBounds, type WindowState } from './windowstate.ts'
 import { spawn } from 'node:child_process'
 import { existsSync, statSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { cp, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import type {
   AddonInfo,
   AddonMeta,
@@ -24,8 +25,10 @@ import type {
   SearchResults,
   SunshineStatus,
   ThemeMode,
-  TitleMeta
+  TitleMeta,
+  CloudFolder
 } from '../shared/types.ts'
+import { cloudSavesRoot, detectClouds, hydrate, latestShared, offerOf, pickNewer } from './cloud.ts'
 import { acceptsId, HttpAddon, normalizeAddonUrl, sanitizeMeta, sanitizeSource, type AddonClient } from './addons.ts'
 import { buildUpdateScript, canSelfUpdate, compareAppVersions, latestAppRelease, prepareAppUpdate, type AppRelease } from './app-update.ts'
 import { BestSellers, matchBestsellers, type BestSeller } from './bestsellers.ts'
@@ -33,6 +36,7 @@ import { defaultPadConfig, holdText, normalizePadConfig, PAD_BUTTONS, type PadCo
 import { searchMatcher } from '../shared/search.ts'
 import { startPadWatch } from './pad-watch.ts'
 import { calendarMonth, filterCatalog, genresOf, isAdult, queryCatalog, similarTo, today, toItem, wishlistItems, yearsOf } from './catalog.ts'
+import { watchGameReady } from './emu-ready.ts'
 import { Critics } from './critics.ts'
 import { Downloads, isHomebrewFile } from './downloads.ts'
 import {
@@ -50,13 +54,17 @@ import { placeEdenWindow, type Rect as EdenRect, type TargetScreen } from './ede
 import { HomebrewAddon } from './homebrew.ts'
 import { dirToUse, migrateFromZipert, renameFile } from './rename.ts'
 import { addonGames, groupGames, scanDirs } from './library.ts'
+import { copyWithProgress, GAME_EXTS, planImport } from './import-games.ts'
 import { getPrice, getPrices } from './prices.ts'
 import { handleThumbs, LOCAL_SCHEME, registerThumbScheme, tintOf } from './thumbs.ts'
 import { createCollection, deleteCollection, FAVORITES, normalizeCollections, renameCollection, toggleIn } from './collections.ts'
 import { listMods, modsDir, setAddOnDisabled } from './mods.ts'
-import { backupSave, deleteBackup, listBackups, restoreBackup, saveDirs } from './saves.ts'
+import { backupSave, deleteBackup, listBackups, restoreBackup, saveDirs, saveState } from './saves.ts'
 import { listShots, safeFileName, screenshotDirFromIni } from './screenshots.ts'
-import { computeStats } from './stats.ts'
+import { computeStats, gameStats } from './stats.ts'
+import { isGameStatus, markPlaying, normalizeJournal, updateJournal, type GameStatus, type Journal } from '../shared/journal.ts'
+import { applyTune, detectGpus, isExeRunning, isKnownFormat, readVulkanDevice, tuneRows, undoTune, writeIni, type TuneUndo } from './eden-tune.ts'
+import { edenGpu, gpuTier, recommend, type EdenTunePlan, type Gpu, type TuneReason, type TuneValues } from '../shared/eden-tune.ts'
 import { TitleDb } from './titledb.ts'
 import { buildOkioApp, isStreamArg, SUNSHINE_PANEL_URL } from './streaming.ts'
 import { checkSunshine, installSunshine, installVigem, sunshineStatus, syncOkioApp } from './sunshine.ts'
@@ -95,10 +103,18 @@ interface Settings {
   pad: PadConfig
   /** Idioma de la interfaz y del catálogo. */
   language: Lang
+  /** Estado (backlog) y nota de cada juego, por Title ID. */
+  journal: Journal
+  /** Carpeta de la nube (OneDrive, Google Drive u otra) donde van las copias de las partidas. */
+  cloudSaves: CloudFolder | null
+  /** Gráficas para las que ya se ofreció (o se dio por vista) la configuración recomendada de Eden. */
+  seenGpus: string[]
+  /** Para deshacer la última configuración recomendada. */
+  edenTuneUndo: TuneUndo | null
 }
 
 const settingsPath = () => join(app.getPath('userData'), 'settings.json')
-let settings: Settings = { edenExe: null, wishlist: [], addons: [], fullscreen: true, extraDirs: [], lastLaunched: {}, hideAdult: true, sounds: true, openAtLogin: true, theme: 'system', streamingApp: true, stopShortcut: true, collections: [], overrides: {}, screensaver: true, autoBackup: true, pad: defaultPadConfig(), language: DEFAULT_LANG }
+let settings: Settings = { edenExe: null, wishlist: [], addons: [], fullscreen: true, extraDirs: [], lastLaunched: {}, hideAdult: true, sounds: true, openAtLogin: true, theme: 'system', streamingApp: true, stopShortcut: true, collections: [], overrides: {}, screensaver: true, autoBackup: true, pad: defaultPadConfig(), language: DEFAULT_LANG, journal: {}, cloudSaves: null, seenGpus: [], edenTuneUndo: null }
 let titledb: TitleDb
 let bestsellers: BestSellers
 let critics: Critics
@@ -147,6 +163,14 @@ async function loadSettings(): Promise<void> {
   settings.collections = normalizeCollections(settings.collections)
   settings.pad = normalizePadConfig(settings.pad)
   if (!settings.overrides || typeof settings.overrides !== 'object') settings.overrides = {}
+  settings.journal = normalizeJournal(settings.journal)
+  if (!Array.isArray(settings.seenGpus)) settings.seenGpus = []
+  if (typeof settings.edenTuneUndo?.path !== 'string' || !settings.edenTuneUndo.values) settings.edenTuneUndo = null
+  const c = settings.cloudSaves as Partial<CloudFolder> | null
+  settings.cloudSaves =
+    c && typeof c.path === 'string' && c.path && ['onedrive', 'gdrive', 'custom'].includes(String(c.provider))
+      ? { provider: c.provider!, label: String(c.label ?? c.provider), path: c.path }
+      : null
   for (const url of settings.addons) {
     try {
       const a = new HttpAddon(url)
@@ -188,7 +212,9 @@ function appSettings(): AppSettings {
     screensaver: settings.screensaver,
     autoBackup: settings.autoBackup,
     pad: settings.pad,
-    language: settings.language
+    language: settings.language,
+    cloudSaves: settings.cloudSaves ? { ...settings.cloudSaves, available: cloudAvailable() } : null,
+    deviceName
   }
 }
 
@@ -240,6 +266,9 @@ const originals = new Map<string, { name: string; meta: TitleMeta | null }>()
 
 /** Nombre y portada puestos a mano: cambian lo que se ve, el resto de la ficha sigue igual. */
 function applyOverride(g: Game): void {
+  const j = settings.journal[g.titleId]
+  if (j?.status) g.status = j.status
+  if (j?.note) g.note = j.note
   const o = settings.overrides[g.titleId]
   if (!o || (!o.name && !o.cover)) return
   g.custom = { ...o }
@@ -278,6 +307,8 @@ async function libraryEdited(): Promise<LibraryState> {
         g.meta = o.meta
       }
       delete g.custom
+      delete g.status
+      delete g.note
       applyOverride(g)
     }
     state = { ...state, collections: settings.collections }
@@ -291,7 +322,20 @@ const isHex = (id: string) => /^[0-9A-F]{16}$/i.test(id)
 
 /* ---------- Partidas, mods y capturas de Eden ---------- */
 
-const backupRoot = () => join(app.getPath('userData'), 'saves')
+const localBackupRoot = () => join(app.getPath('userData'), 'saves')
+/** Nombre de este PC, que va en cada copia para saber de dónde viene. */
+// OKIO_DEVICE lo cambia (para probar con dos «PCs» en el mismo equipo).
+const deviceName = (process.env.OKIO_DEVICE || hostname()).slice(0, 64) || 'PC'
+/** La carpeta de la nube elegida existe (el cliente de OneDrive o Google Drive está montado). */
+function cloudAvailable(): boolean {
+  return !!settings.cloudSaves && existsSync(settings.cloudSaves.path)
+}
+/** Donde van las copias: la nube si está elegida y disponible; si no, este PC. */
+function backupRoot(): string {
+  return cloudAvailable() ? cloudSavesRoot(settings.cloudSaves!.path) : localBackupRoot()
+}
+/** Copias de la nube que el usuario ya dijo que no quería usar (en esta sesión). */
+const declinedOffers = new Set<string>()
 const coversDir = () => join(app.getPath('userData'), 'covers')
 const sessionsPath = () => join(app.getPath('userData'), 'sessions.json')
 
@@ -310,6 +354,96 @@ async function edenIni(): Promise<{ path: string; text: string } | null> {
   }
 }
 
+/* ---------- Configuración recomendada de Eden ---------- */
+
+let gpuCache: Promise<Gpu[]> | null = null
+/** Las gráficas del PC; si la consulta falla, se repite la próxima vez. */
+async function pcGpus(): Promise<Gpu[]> {
+  gpuCache ??= detectGpus()
+  const list = await gpuCache
+  if (!list.length) gpuCache = null
+  return list
+}
+
+type TuneContext = { ini: { path: string; text: string }; gpu: Gpu; target: TuneValues }
+
+/** Todo lo que hace falta para la receta, o por qué no se puede. */
+async function tuneContext(): Promise<TuneContext | { error: string }> {
+  const exe = settings.edenExe
+  if (!exe || !existsSync(exe)) return { error: t('No se encuentra Eden. Elígelo en Ajustes → General.') }
+  const ini = await edenIni()
+  if (!ini) return { error: t('No encuentro la configuración de Eden') }
+  // edenIni da texto vacío también si el fichero existe y no se pudo leer: entonces no se pisa.
+  if (!ini.text && (fileSize(ini.path) ?? 0) > 0) return { error: t('No se pudo leer la configuración de Eden') }
+  const version = versionFromPath(exe)
+  if (!isKnownFormat(ini.text, version)) {
+    return { error: ini.text ? t('Okio no conoce la configuración de esta versión de Eden, así que no la toca.') : t('Abre Eden una vez y ciérralo para que cree su configuración. Después vuelve aquí.') }
+  }
+  const gpu = edenGpu(await pcGpus(), readVulkanDevice(ini.text))
+  if (!gpu) return { error: t('No se pudo reconocer la tarjeta gráfica de este PC') }
+  const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()
+  // El lado corto: una pantalla en vertical no necesita más resolución.
+  const height = Math.round(Math.min(display.size.width, display.size.height) * display.scaleFactor)
+  return { ini, gpu, target: recommend(gpuTier(gpu), height) }
+}
+
+async function edenTunePlan(): Promise<EdenTunePlan> {
+  const ctx = await tuneContext()
+  if ('error' in ctx) return { error: ctx.error, gpu: null, rows: [], canUndo: false }
+  return { gpu: ctx.gpu.name, rows: tuneRows(ctx.ini.text, ctx.target), canUndo: settings.edenTuneUndo?.path === ctx.ini.path }
+}
+
+/** Eden reescribe su configuración al cerrarse: con él abierto, el cambio se perdería. */
+async function edenBusy(): Promise<string | null> {
+  if (running) return t('Cierra {0} antes de hacer esto: Eden está abierto.', running.name)
+  if (edenInstalling) return t('Eden se está actualizando, espera un momento')
+  if (settings.edenExe && (await isExeRunning(settings.edenExe))) return t('Cierra Eden antes de cambiar su configuración.')
+  return null
+}
+
+async function changeEdenTune(undo: boolean): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const busy = await edenBusy()
+    if (busy) return { ok: false, error: busy }
+    if (undo) {
+      const ini = await edenIni()
+      const saved = settings.edenTuneUndo
+      if (!ini?.text || saved?.path !== ini.path) return { ok: false, error: t('No hay nada que deshacer') }
+      await writeIni(ini.path, undoTune(ini.text, saved))
+      settings.edenTuneUndo = null
+      await saveSettings()
+      return { ok: true }
+    }
+    const ctx = await tuneContext()
+    if ('error' in ctx) return { ok: false, error: ctx.error }
+    const { text, undo: next } = applyTune(ctx.ini.text, ctx.target, ctx.ini.path, settings.edenTuneUndo)
+    // Primero lo necesario para deshacer: si falla la escritura, deshacer no encuentra nada que cambiar.
+    settings.edenTuneUndo = next
+    await saveSettings()
+    await writeIni(ctx.ini.path, text)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * Ofrece la configuración recomendada una sola vez al instalar Eden o cuando su gráfica es otra.
+ * La primera vez que se ve un PC solo se apunta la gráfica, sin molestar.
+ */
+async function offerEdenTune(installed: boolean): Promise<void> {
+  const ctx = await tuneContext()
+  if ('error' in ctx) return
+  const seen = settings.seenGpus.includes(ctx.gpu.name)
+  const first = settings.seenGpus.length === 0
+  if (!seen) {
+    settings.seenGpus.push(ctx.gpu.name)
+    await saveSettings()
+  }
+  const reason: TuneReason | null = installed ? 'installed' : !seen && !first ? 'gpu' : null
+  if (reason && tuneRows(ctx.ini.text, ctx.target).length) win?.webContents.send('eden:tune:offer', reason)
+}
+
 async function shotsDir(): Promise<string | null> {
   const root = edenData()
   if (!root) return null
@@ -317,7 +451,7 @@ async function shotsDir(): Promise<string | null> {
 }
 
 async function gameExtras(titleId: string): Promise<GameExtras> {
-  const empty: GameExtras = { hasSave: false, backups: [], mods: [], modsDir: null, shots: [] }
+  const empty: GameExtras = { hasSave: false, backups: [], mods: [], modsDir: null, shots: [], cloud: null }
   const root = edenData()
   if (!root || !isHex(titleId)) return empty
   const id = titleId.toUpperCase()
@@ -334,6 +468,7 @@ async function gameExtras(titleId: string): Promise<GameExtras> {
     backups,
     mods,
     modsDir: modsDir(root, id),
+    cloud: cloudAvailable() ? settings.cloudSaves!.label : null,
     shots: shots.slice(0, 60).map((s) => ({ ...s, url: `${LOCAL_SCHEME}://shot/${encodeURIComponent(s.file)}` }))
   }
 }
@@ -390,23 +525,96 @@ async function saveCover(titleId: string, source: string): Promise<string | null
   return file
 }
 
-/** Suspender, reiniciar o apagar el PC (la interfaz ya pidió confirmación). */
-function power(action: PowerAction): void {
-  if (action === 'sleep') {
-    // SetSuspendState con Forms suspende de verdad (rundll32 hiberna si la hibernación está activa).
-    spawn(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"],
-      { stdio: 'ignore', windowsHide: true, detached: true }
-    ).unref()
-    return
-  }
-  if (action === 'restart' || action === 'shutdown') {
-    allowClose = true
-    spawn('shutdown.exe', [action === 'restart' ? '/r' : '/s', '/t', '0'], { stdio: 'ignore', windowsHide: true, detached: true }).unref()
-  }
+/** Ejecuta un programa oculto y devuelve su código de salida (-1 si no arranca). */
+function runHidden(cmd: string, args: string[]): Promise<number> {
+  return new Promise((resolve) => {
+    // Sin detached: un PowerShell lanzado con detached desde Electron sale con 0 sin ejecutar nada.
+    const p = spawn(cmd, args, { stdio: 'ignore', windowsHide: true })
+    p.on('error', () => resolve(-1))
+    p.on('exit', (code) => resolve(code ?? -1))
+  })
 }
 
+/**
+ * Suspender, reiniciar o apagar el PC (la interfaz ya pidió confirmación).
+ * Devuelve un mensaje de error si Windows no lo hizo, o null.
+ */
+async function power(action: PowerAction): Promise<string | null> {
+  if (action === 'sleep') {
+    // SetSuspendState con Forms suspende de verdad (rundll32 hiberna si la hibernación está activa).
+    // Vuelve al despertar el PC; sale con 1 si Windows no quiso suspender.
+    const code = await runHidden('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "Add-Type -AssemblyName System.Windows.Forms; if (-not [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)) { exit 1 }"
+    ])
+    return code === 0 ? null : t('Windows no ha podido suspender el PC.')
+  }
+  allowClose = true
+  const code = await runHidden('shutdown.exe', [action === 'restart' ? '/r' : '/s', '/t', '0'])
+  if (code === 0) return null
+  allowClose = false
+  return action === 'restart'
+    ? t('Windows no ha podido reiniciar el PC (código {0}).', code)
+    : t('Windows no ha podido apagar el PC (código {0}).', code)
+}
+
+
+let importing = false
+
+/**
+ * Copia juegos a la carpeta de descargas de Okio (que se escanea siempre) y reescanea.
+ * Sin rutas abre el selector de ficheros. Los originales no se tocan.
+ */
+async function importGames(paths?: string[]): Promise<string | null> {
+  if (importing) return t('Ya se están copiando juegos.')
+  if (!paths) {
+    const res = await dialog.showOpenDialog(win!, {
+      title: t('Añadir juegos'),
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: t('Juegos de Switch'), extensions: GAME_EXTS.map((e) => e.slice(1)) }]
+    })
+    if (res.canceled || !res.filePaths.length) return null
+    paths = res.filePaths
+  }
+  const dirs = await readGameDirs()
+  const scanned = [...dirs, ...settings.extraDirs.map((path) => ({ path, deepScan: true }))]
+  const plan = planImport(paths, downloads.folder, scanned, fileSize)
+  if (!plan.copy.length) {
+    if (plan.already.length) {
+      win?.webContents.send('library:changed', await scan())
+      return t('Esos juegos ya estaban en tu biblioteca.')
+    }
+    return t('No hay juegos entre esos archivos (.nsp, .nsz, .xci o .xcz).')
+  }
+  importing = true
+  let done = 0
+  const failed: string[] = []
+  try {
+    await mkdir(downloads.folder, { recursive: true })
+    for (const [i, step] of plan.copy.entries()) {
+      const name = basename(step.from)
+      const count = plan.copy.length > 1 ? t(' ({0} de {1})', i + 1, plan.copy.length) : ''
+      progress(t('Copiando {0}{1}…', name, count))
+      // Se copia con otro nombre y se renombra al final: un escaneo a medias no ve un juego roto.
+      const part = `${step.to}.part`
+      try {
+        await copyWithProgress(step.from, part, (pct) => progress(t('Copiando {0}{1}: {2} %…', name, count, pct)))
+        await rename(part, step.to)
+        done++
+      } catch {
+        failed.push(basename(step.from))
+        await unlink(part).catch(() => {})
+      }
+    }
+  } finally {
+    importing = false
+  }
+  win?.webContents.send('library:changed', await scan())
+  if (failed.length) return t('No se ha podido copiar: {0}', failed.join(', '))
+  return done === 1 ? t('Juego añadido a la biblioteca.') : t('{0} juegos añadidos a la biblioteca.', done)
+}
 
 function progress(msg: string): void {
   win?.webContents.send('titledb:progress', msg)
@@ -437,7 +645,24 @@ let appCheckError: string | undefined
 let appDownloading: { received: number; total: number } | null = null
 let appInstalling = false
 let appInstallError: string | undefined
-let running: { titleId: string; name: string; startedAt: number; pid: number } | null = null
+/** Juego abierto; loading mientras Okio tapa la pantalla de carga del emulador. */
+let running: { titleId: string; name: string; startedAt: number; pid: number; loading: boolean } | null = null
+/** Cómo dejar de esperar a que el juego se vea (lo pone launch). */
+let stopReadyWatch: (() => void) | null = null
+/** Deshace la pantalla completa que Okio se puso para tapar la carga, si se la puso. */
+let coverRestore: (() => void) | null = null
+
+/** Okio deja de tapar al emulador: ni siempre encima ni la pantalla completa prestada. */
+function endCover(): void {
+  stopReadyWatch?.()
+  stopReadyWatch = null
+  if (win && !win.isDestroyed()) win.setAlwaysOnTop(false)
+  const restore = coverRestore
+  coverRestore = null
+  restore?.()
+}
+/** Lo más que Okio tapa al emulador si no llega ninguna señal de que el juego ya se ve. */
+const LOADING_MAX_MS = 90_000
 
 function edenStatus(): EdenStatus {
   const exe = settings.edenExe
@@ -454,7 +679,7 @@ function edenStatus(): EdenStatus {
     checkError: edenCheckError,
     installing: edenInstalling,
     installError: edenInstallError,
-    running: running && { titleId: running.titleId, name: running.name, startedAt: running.startedAt }
+    running: running && { titleId: running.titleId, name: running.name, startedAt: running.startedAt, loading: running.loading }
   }
 }
 
@@ -487,7 +712,7 @@ function sendAppUpdateStatus(): void {
 async function checkAppUpdate(): Promise<AppUpdateStatus> {
   try {
     appLatest = await latestAppRelease(process.arch, app.getVersion())
-    appCheckError = appLatest ? undefined : t('No hay versiones publicadas con zip para Windows')
+    appCheckError = appLatest ? undefined : t('Aún no hay versiones de Okio publicadas para Windows')
   } catch (err) {
     appCheckError = t('No se pudo consultar: {0}', String(err).replace(/^Error: /, ''))
   }
@@ -538,11 +763,19 @@ async function installAppUpdate(): Promise<AppUpdateStatus> {
         installerPath: installer
       })
     )
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true
-    })
+    // El script tiene que sobrevivir a Okio. Con detached, PowerShell sale sin hacer nada (no tiene
+    // consola), y sin detached Node lo mete en un job que lo mata al cerrar Okio. Un nieto lanzado
+    // con Start-Process queda fuera de ese job.
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','"${script.replace(/'/g, "''")}"'`
+      ],
+      { stdio: 'ignore', windowsHide: true }
+    )
     child.on('error', (err) => {
       appInstalling = false
       appInstallError = t('No se pudo iniciar la actualización: {0}', err.message)
@@ -588,6 +821,7 @@ async function installEden(): Promise<EdenStatus> {
     return edenStatus()
   }
   edenInstallError = undefined
+  const firstInstall = !settings.edenExe
   edenInstalling = { received: 0, total: 0 }
   sendEdenStatus()
   try {
@@ -607,17 +841,14 @@ async function installEden(): Promise<EdenStatus> {
   const next = await scan()
   win?.webContents.send('library:changed', next)
   sendEdenStatus()
+  if (firstInstall && !edenInstallError) void offerEdenTune(true).catch(() => {})
   return edenStatus()
 }
 
-/** Pone delante la ventana de Eden (por PID, con WScript.Shell). */
+/** Pone delante la ventana del emulador que está abierto (por PID). */
 function focusEden(): void {
-  if (!running) return
-  const pid = Math.trunc(running.pid)
-  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject WScript.Shell).AppActivate(${pid}) | Out-Null`], {
-    stdio: 'ignore',
-    windowsHide: true
-  }).on('error', () => {})
+  // AppActivate no basta: Windows no deja que una app en segundo plano cambie el primer plano.
+  if (running) forceForeground({ pid: running.pid })
 }
 
 /**
@@ -625,7 +856,7 @@ function focusEden(): void {
  * a la cola de entrada de la ventana activa (AttachThreadInput) y, si aun así no basta, se simula
  * una pulsación de Alt, que es lo que Windows exige para ceder el primer plano.
  */
-function forceForeground(hwnd: bigint): void {
+function forceForeground(hwnd: bigint | { pid: number }): void {
   const src = [
     'using System; using System.Runtime.InteropServices;',
     'public static class OkioFg {',
@@ -636,8 +867,11 @@ function forceForeground(hwnd: bigint): void {
     '  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);',
     '  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);',
     '  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);',
+    '  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);',
+    '  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);',
     '  public static void Go(long n) {',
     '    IntPtr h = new IntPtr(n);',
+    '    if (IsIconic(h)) ShowWindow(h, 9);',
     '    uint me = GetCurrentThreadId();',
     '    uint fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);',
     '    if (fg != 0 && fg != me) AttachThreadInput(me, fg, true);',
@@ -650,7 +884,12 @@ function forceForeground(hwnd: bigint): void {
     '  }',
     '}'
   ].join('\n')
-  const cmd = `Add-Type -TypeDefinition @'\n${src}\n'@\n[OkioFg]::Go(${hwnd.toString()})`
+  // Con un pid se busca su ventana principal (la del emulador, que Okio no conoce de antemano).
+  const target =
+    typeof hwnd === 'bigint'
+      ? hwnd.toString()
+      : `(Get-Process -Id ${Math.trunc(hwnd.pid)} -ErrorAction SilentlyContinue).MainWindowHandle.ToInt64()`
+  const cmd = `Add-Type -TypeDefinition @'\n${src}\n'@\n$h = ${target}\nif ($h) { [OkioFg]::Go($h) }`
   spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { stdio: 'ignore', windowsHide: true }).on(
     'error',
     () => {}
@@ -684,6 +923,49 @@ function bringOkioToFront(): void {
 }
 
 /**
+ * Mientras el emulador carga, Okio se queda encima de todo con el foco, para tapar la pantalla de
+ * carga. Se repite un par de veces porque el emulador se pone delante al abrir su ventana.
+ */
+function holdOkioInFront(): void {
+  if (!win || win.isDestroyed()) return
+  // Con Okio en ventana se vería el emulador por los bordes: mientras carga, pantalla completa.
+  if (!win.isFullScreen()) {
+    win.setFullScreen(true)
+    coverRestore = () => {
+      if (win && !win.isDestroyed()) win.setFullScreen(false)
+    }
+  }
+  const lift = (): void => {
+    if (!win || win.isDestroyed() || !running?.loading) return
+    if (win.isMinimized()) win.restore()
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.moveTop()
+    win.focus()
+    try {
+      forceForeground(win.getNativeWindowHandle().readBigUInt64LE(0))
+    } catch {
+      // sin el truco de Windows queda el siempre encima
+    }
+  }
+  lift()
+  for (const ms of [1500, 4000]) setTimeout(lift, ms)
+}
+
+/** El juego ya se ve (o se pidió verlo): Okio deja de estar encima, el emulador pasa delante y sale el aviso. */
+function releaseLaunch(pid: number, display: Electron.Display): void {
+  if (!running || running.pid !== pid || !running.loading) return
+  running.loading = false
+  sendEdenStatus()
+  if (win && !win.isDestroyed()) win.setAlwaysOnTop(false)
+  // Okio tiene el primer plano y Windows no deja que otro proceso se lo quite sin más:
+  // se le pasa al emulador con el mismo truco que usa Okio para volver al frente.
+  forceForeground({ pid })
+  // La pantalla completa prestada se quita cuando el emulador ya tapa a Okio.
+  setTimeout(endCover, 800)
+  showLaunchHint(display)
+}
+
+/**
  * La pantalla de Okio en píxeles físicos y en el orden de pantallas de Qt (la principal primero),
  * para colocar ahí la ventana de Eden.
  */
@@ -701,7 +983,35 @@ function edenTargetScreen(): { target: TargetScreen; screens: EdenRect[] } | nul
   }
 }
 
-async function launch(titleId: string): Promise<{ ok: boolean; error?: string }> {
+/**
+ * Antes de jugar: si en la nube hay una partida más nueva hecha en otro PC, se ofrece (pending)
+ * o, si ya se eligió usarla, se baja y se restaura. Devuelve un error si no se pudo.
+ */
+async function cloudBeforeLaunch(titleId: string, name: string, choice?: 'use' | 'local'): Promise<{ pending?: boolean; error?: string }> {
+  const root = edenData()
+  if (choice === 'local' || !root || !isHex(titleId) || !cloudAvailable()) return {}
+  const id = titleId.toUpperCase()
+  const latest = latestShared(await listBackups(backupRoot(), id))
+  const offer = pickNewer(await saveState(root, id), latest, deviceName)
+  if (!offer || (declinedOffers.has(`${id}/${offer.id}`) && choice !== 'use')) return {}
+  if (choice !== 'use') {
+    win?.webContents.send('cloud:offer', offerOf(titleId, name, offer))
+    return { pending: true }
+  }
+  try {
+    await hydrate(join(backupRoot(), id, offer.id))
+  } catch {
+    return { error: t('La copia de la nube aún no está en este PC. Abre OneDrive o Google Drive, espera a que se sincronice e inténtalo de nuevo.') }
+  }
+  try {
+    await restoreBackup(root, backupRoot(), id, offer.id, Date.now(), deviceName)
+  } catch (err) {
+    return { error: t('No se pudo restaurar: {0}', err instanceof Error ? err.message : String(err)) }
+  }
+  return {}
+}
+
+async function launch(titleId: string, cloud?: 'use' | 'local'): Promise<{ ok: boolean; error?: string; pending?: boolean }> {
   const exe = settings.edenExe
   if (!exe) return { ok: false, error: t('No se ha configurado eden.exe') }
   if (edenInstalling) return { ok: false, error: t('Eden se está actualizando, espera un momento') }
@@ -714,6 +1024,13 @@ async function launch(titleId: string): Promise<{ ok: boolean; error?: string }>
     }
     return { ok: false, error: t('Eden ya está abierto con {0}. Ciérralo antes de abrir otro juego.', running.name) }
   }
+  if (cloud === 'local') {
+    const latest = isHex(titleId) && cloudAvailable() ? latestShared(await listBackups(backupRoot(), titleId.toUpperCase())) : null
+    if (latest) declinedOffers.add(`${titleId.toUpperCase()}/${latest.id}`)
+  }
+  const before = await cloudBeforeLaunch(titleId, game.meta?.name ?? game.name, cloud)
+  if (before.pending) return { ok: false, pending: true }
+  if (before.error) return { ok: false, error: before.error }
   try {
     // En modo móvil el mando llega como Xbox 360 virtual (ViGEmBus); Okio quita el guid fijado
     // en las asignaciones SDL de Eden para que lo reconozca sin tocar la configuración a mano.
@@ -728,25 +1045,39 @@ async function launch(titleId: string): Promise<{ ok: boolean; error?: string }>
     const child = spawn(exe, args, { detached: true, stdio: 'ignore' })
     child.on('error', (err) => {
       running = null
+      endCover()
       sendEdenStatus()
       progress(t('No se pudo abrir Eden: {0}', err.message))
     })
-    if (child.pid) running = { titleId, name: game.meta?.name ?? game.name, startedAt: Date.now(), pid: child.pid }
+    const holding = !!child.pid && process.env.OKIO_OFFSCREEN !== '1'
+    if (child.pid) running = { titleId, name: game.meta?.name ?? game.name, startedAt: Date.now(), pid: child.pid, loading: holding }
     sendEdenStatus()
-    // El aviso sale cuando Eden ya tapa Okio (la transición de Okio dura 2,6 s).
     const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()
     const pid = child.pid
-    setTimeout(() => {
-      if (running && running.pid === pid) showLaunchHint(display)
-    }, 2500)
+    if (holding && pid) {
+      // Okio se queda delante (con su pantalla «Abriendo…») hasta que el juego ya se ve:
+      // así no asoma la pantalla de carga del emulador. Luego le cede el sitio y sale el aviso.
+      holdOkioInFront()
+      stopReadyWatch?.()
+      const watch = watchGameReady(pid, LOADING_MAX_MS)
+      stopReadyWatch = watch.stop
+      void watch.done.then((r) => {
+        if (r !== 'stopped') releaseLaunch(pid, display)
+      })
+    } else if (pid) {
+      setTimeout(() => {
+        if (running && running.pid === pid) showLaunchHint(display)
+      }, 2500)
+    }
     // Al cerrar Eden se releen las horas jugadas, "Continuar jugando" se actualiza y Okio vuelve al frente.
     const session = { titleId, start: Date.now() }
     child.on('exit', async () => {
+      if (running && running.pid === pid && running.loading) endCover()
       running = null
       void recordSession({ ...session, end: Date.now() }).catch(() => {})
       const root = edenData()
       if (settings.autoBackup && root && isHex(titleId))
-        void backupSave(root, backupRoot(), titleId, 'auto').catch(() => {})
+        void backupSave(root, backupRoot(), titleId, 'auto', Date.now(), deviceName).catch(() => {})
       hint?.destroy()
       closeStopConfirm(false)
       sendEdenStatus()
@@ -758,7 +1089,11 @@ async function launch(titleId: string): Promise<{ ok: boolean; error?: string }>
     const now = Date.now()
     settings.lastLaunched[titleId] = now
     game.lastPlayed = now
-    saveSettings()
+    const journal = markPlaying(settings.journal, titleId, now)
+    if (journal !== settings.journal) {
+      settings.journal = journal
+      void libraryEdited()
+    } else saveSettings()
     return { ok: true }
   } catch (err) {
     return { ok: false, error: String(err) }
@@ -1381,8 +1716,51 @@ function registerIpc(): void {
   handle('library:get', () => state)
   handle('library:rescan', () => scan())
   handle('titledb:update', () => updateTitleDb())
-  handle('game:launch', (_e, titleId: string) => launch(String(titleId)))
+  handle('game:launch', (_e, titleId: string, cloud?: unknown) => launch(String(titleId), cloud === 'use' || cloud === 'local' ? cloud : undefined))
+  handle('cloud:detect', () => detectClouds(process.env, existsSync))
+  handle('settings:cloudSaves', async (_e, target: unknown) => {
+    if (target === null) settings.cloudSaves = null
+    else if (target === 'pick') {
+      const res = await dialog.showOpenDialog(win!, { title: t('Carpeta para las copias de las partidas'), properties: ['openDirectory', 'createDirectory'] })
+      const path = res.canceled ? null : res.filePaths[0]
+      if (path) settings.cloudSaves = { provider: 'custom', label: t('Otra carpeta'), path }
+    } else {
+      // Solo una de las nubes detectadas: la ventana no elige rutas a su antojo.
+      const want = target as Partial<CloudFolder>
+      const found = detectClouds(process.env, existsSync).find((c) => c.path === want?.path)
+      if (found) settings.cloudSaves = found
+    }
+    await saveSettings()
+    return appSettings()
+  })
+  handle('cloud:migrate', async () => {
+    if (!cloudAvailable()) return { copied: 0, error: t('La carpeta de la nube no está disponible') }
+    const from = localBackupRoot()
+    const to = backupRoot()
+    let copied = 0
+    try {
+      for (const id of await readdir(from).catch(() => [] as string[])) {
+        if (!isHex(id)) continue
+        for (const b of await listBackups(from, id)) {
+          const target = join(to, id, b.id)
+          if (existsSync(target)) continue
+          await cp(join(from, id, b.id), target, { recursive: true })
+          copied++
+        }
+      }
+      return { copied }
+    } catch (err) {
+      return { copied, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
   handle('game:stop', () => stopGame())
+  // «Mostrar el juego» desde la pantalla de carga de Okio: deja de esperar y pone el emulador delante.
+  handle('eden:reveal', () => {
+    if (!running?.loading) return false
+    const d = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()
+    releaseLaunch(running.pid, d)
+    return true
+  })
   handle('game:askStop', (_e, via: unknown) => askStopGame(via === 'keys' ? 'keys' : 'pad'))
   handle('game:cancelStop', () => closeStopConfirm(true))
 
@@ -1412,7 +1790,7 @@ function registerIpc(): void {
     const root = edenData()
     try {
       if (!root || !isHex(id)) throw new Error(t('Este juego no tiene partidas de Eden'))
-      const b = await backupSave(root, backupRoot(), id, 'manual')
+      const b = await backupSave(root, backupRoot(), id, 'manual', Date.now(), deviceName)
       if (!b) throw new Error(t('Este juego aún no tiene partida guardada'))
       return { ok: true, extras: await gameExtras(id) }
     } catch (err) {
@@ -1426,7 +1804,10 @@ function registerIpc(): void {
       const busy = busyGame()
       if (busy) throw new Error(busy)
       if (!root || !isHex(id)) throw new Error(t('Este juego no tiene partidas de Eden'))
-      await restoreBackup(root, backupRoot(), id, String(backupId))
+      if (cloudAvailable()) await hydrate(join(backupRoot(), id.toUpperCase(), String(backupId).replace(/[^\w-]/g, ''))).catch(() => {
+        throw new Error(t('La copia de la nube aún no está en este PC. Abre OneDrive o Google Drive, espera a que se sincronice e inténtalo de nuevo.'))
+      })
+      await restoreBackup(root, backupRoot(), id, String(backupId), Date.now(), deviceName)
       return { ok: true, extras: await gameExtras(id) }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err), extras: await gameExtras(id) }
@@ -1516,6 +1897,17 @@ function registerIpc(): void {
   })
 
   handle('stats:get', async () => computeStats(await readSessions()))
+  handle('stats:game', async (_e, titleId: string) => gameStats(await readSessions(), String(titleId)))
+  handle('journal:set', (_e, titleId: string, patch: unknown) => {
+    const id = String(titleId)
+    if (!findGame(id) || !patch || typeof patch !== 'object') return state
+    const p = patch as Record<string, unknown>
+    const clean: { status?: GameStatus | null; note?: string | null } = {}
+    if (p.status === null || isGameStatus(p.status)) clean.status = p.status
+    if (p.note === null || typeof p.note === 'string') clean.note = p.note
+    settings.journal = updateJournal(settings.journal, id, clean)
+    return libraryEdited()
+  })
   handle('settings:screensaver', async (_e, on: boolean) => {
     settings.screensaver = !!on
     await saveSettings()
@@ -1527,7 +1919,8 @@ function registerIpc(): void {
     return appSettings()
   })
   handle('power', (_e, action: string) => {
-    if (action === 'sleep' || action === 'restart' || action === 'shutdown') power(action)
+    if (action === 'sleep' || action === 'restart' || action === 'shutdown') return power(action)
+    return null
   })
   handle('stream:is', () => streamMode)
   handle('stream:exit', () => setStreamMode(false))
@@ -1538,6 +1931,9 @@ function registerIpc(): void {
   handle('eden:check', () => checkEden())
   handle('eden:install', () => installEden())
   handle('eden:focus', () => focusEden())
+  handle('eden:tune', () => edenTunePlan())
+  handle('eden:tune:apply', () => changeEdenTune(false))
+  handle('eden:tune:undo', () => changeEdenTune(true))
   handle('app:update:status', () => appUpdateStatus())
   handle('app:update:check', () => checkAppUpdate())
   handle('app:update:install', () => installAppUpdate())
@@ -1697,6 +2093,9 @@ function registerIpc(): void {
     return win?.isFullScreen() ?? false
   })
   handle('window:isFullscreen', () => win?.isFullScreen() ?? false)
+  handle('games:import', (_e, paths?: unknown) =>
+    importGames(Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string') : undefined)
+  )
   handle('window:close', () => {
     win?.close()
   })
@@ -1779,8 +2178,10 @@ function applyLoginItem(): void {
 /** Carga la interfaz en el idioma elegido (la página lo lee de su dirección). */
 function loadMainPage(): void {
   if (!win) return
-  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/?lang=${settings.language}`)
-  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { lang: settings.language } })
+  // Fuera de pantalla (pruebas) Windows le da el foco igual: sin «nopads» leería el mando de quien esté jugando.
+  const query: Record<string, string> = { lang: settings.language, ...(process.env.OKIO_OFFSCREEN === '1' ? { nopads: '1' } : {}) }
+  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/?${new URLSearchParams(query)}`)
+  else void win.loadFile(join(__dirname, '../renderer/index.html'), { query })
 }
 
 function createWindow(): void {
@@ -1914,7 +2315,8 @@ app.setName('Okio')
 // En desarrollo usa otro: si lo compartiera, la barra de tareas mostraría «Electron» en la app instalada.
 app.setAppUserModelId(app.isPackaged ? 'app.okio' : 'app.okio.dev')
 // Si la carpeta vieja estaba en uso (otra ventana abierta), se sigue usando; se moverá en el próximo arranque.
-app.setPath('userData', dirToUse(join(app.getPath('appData'), 'zipert'), join(app.getPath('appData'), 'Okio')))
+// OKIO_USER_DATA usa otra carpeta de datos (pruebas): sin ella, --user-data-dir no sirve porque esta línea lo pisa.
+app.setPath('userData', process.env.OKIO_USER_DATA || dirToUse(join(app.getPath('appData'), 'zipert'), join(app.getPath('appData'), 'Okio')))
 
 // Una sola ventana de Okio: si se abre otra vez (por ejemplo, al iniciar sesión con la app ya abierta), se trae al frente.
 if (process.env.OKIO_OFFSCREEN !== '1' && !app.requestSingleInstanceLock()) app.exit(0)
@@ -1939,7 +2341,11 @@ app.whenReady().then(async () => {
   handleLocalImages()
   titledb = new TitleDb(join(app.getPath('userData'), 'titledb'))
   // En la carpeta de usuario y no en Documentos: Documentos suele estar en OneDrive.
-  const downloadsDir = dirToUse(join(app.getPath('home'), 'Zipert'), join(app.getPath('home'), 'Okio'))
+  // Con OKIO_USER_DATA (pruebas), dentro de esa carpeta: si no, una copia de pruebas reanudaría
+  // la cola de descargas real y escribiría en los mismos ficheros que el Okio instalado.
+  const downloadsDir = process.env.OKIO_USER_DATA
+    ? join(process.env.OKIO_USER_DATA, 'downloads')
+    : dirToUse(join(app.getPath('home'), 'Zipert'), join(app.getPath('home'), 'Okio'))
   renameFile(join(downloadsDir, 'zipert-installed.json'), join(downloadsDir, 'okio-installed.json'))
   renameFile(join(downloadsDir, 'zipert-queue.json'), join(downloadsDir, 'okio-queue.json'))
   downloads = new Downloads(downloadsDir)
@@ -1964,6 +2370,8 @@ app.whenReady().then(async () => {
   applyLoginItem()
   applyStopShortcut()
   markReady()
+  // En segundo plano: si Eden usa otra gráfica que la última vez, ofrece ajustarlo.
+  if (!streamMode) void offerEdenTune(false).catch(() => {})
   // En segundo plano: mantiene la entrada "Okio" en Sunshine si está activado.
   if (settings.streamingApp) {
     void syncStreamingApp().then((res) => {
